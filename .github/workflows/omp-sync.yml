@@ -4,8 +4,8 @@ name: omp upstream sync
 # green: check out oml, merge the tag --no-ff, generate and format, build and run
 # TEST_CMD (.github/scripts/sync-verify.sh, the same BUILD_CMD/TEST_CMD as
 # omp.yml's build). A conflict goes to an agent round (.github/actions/sync-agent,
-# Claude) before the gate; a red gate gets one fix round. The tested commit then
-# fast-forwards oml, which starts omp.yml's build and release. Anything still red
+# Claude with a Codex fallback) before the gate; a red gate gets one fix round.
+# The tested commit fast-forwards oml, which starts omp.yml's build and release. Anything still red
 # opens an issue and pushes nothing; the attempt's commits are kept in the
 # sync-notes artifact (attempt.bundle) to finish locally.
 #
@@ -135,6 +135,7 @@ jobs:
               context: ${{ runner.temp }}/conflict.md
               check: FAILURE="$RUNNER_TEMP/failure.json" .github/scripts/sync-merge-check.sh
               anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+              openai-api-key: ${{ secrets.OPENAI_API_KEY }}
               github-token: ${{ github.token }}
          - id: gate
            if: steps.tag.outputs.status == 'merge'
@@ -154,6 +155,7 @@ jobs:
               context: ${{ runner.temp }}/gate.md
               check: .github/scripts/sync-verify.sh
               anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+              openai-api-key: ${{ secrets.OPENAI_API_KEY }}
               github-token: ${{ github.token }}
          - name: Bundle the tested commit
            if: steps.tag.outputs.status == 'merge'

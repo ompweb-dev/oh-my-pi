@@ -1,8 +1,8 @@
 name: omp sync agent
 description: >-
-   One agent round of the upstream sync: Claude (anthropics/claude-code-action)
-   on the prompt, then `check`. The round fails when `check` fails. The agent's
-   final message goes to $RUNNER_TEMP/notes/<name>.md.
+   One agent round of the upstream sync: Claude on the prompt, with Codex
+   as a fallback when Claude fails to run, then `check`. The round fails when
+   `check` fails. The agent's final message goes to $RUNNER_TEMP/notes/<name>.md.
 inputs:
    name:
       description: Round name (resolve or fix), used for the notes file
@@ -17,7 +17,11 @@ inputs:
       description: Shell command that exits 0 once the round's goal is met
       required: true
    anthropic-api-key:
-      required: true
+      description: API key for Claude, when configured
+      required: false
+   openai-api-key:
+      description: API key for the Codex fallback, when configured
+      required: false
    github-token:
       required: true
 runs:
@@ -29,15 +33,22 @@ runs:
            NAME: ${{ inputs.name }}
            INSTRUCTIONS: ${{ inputs.instructions }}
            CONTEXT: ${{ inputs.context }}
+           ANTHROPIC_CONFIGURED: ${{ inputs.anthropic-api-key != '' }}
+           OPENAI_CONFIGURED: ${{ inputs.openai-api-key != '' }}
         run: |
            set -euo pipefail
            mkdir -p "$RUNNER_TEMP/notes"
            prompt="$RUNNER_TEMP/prompt-$NAME.md"
            { cat "$INSTRUCTIONS"; printf '\n'; cat "$CONTEXT"; } > "$prompt"
-           echo "file=$prompt" >> "$GITHUB_OUTPUT"
+           {
+             echo "file=$prompt"
+             echo "anthropic=$ANTHROPIC_CONFIGURED"
+             echo "openai=$OPENAI_CONFIGURED"
+           } >> "$GITHUB_OUTPUT"
       # The agent runs bun, bazel and tests, so Bash is unrestricted. The runner is
       # ephemeral, the checkout holds no credentials and the job token is read-only.
       - id: claude
+        if: steps.prompt.outputs.anthropic == 'true'
         continue-on-error: true
         uses: anthropics/claude-code-action@06ff7b0ede7cd9ab01b95720b4768948f3779779 # v1.0.283
         with:
@@ -48,11 +59,33 @@ runs:
               --model claude-haiku-5-5
               --effort high
               --allowedTools Bash,Read,Edit,MultiEdit,Write,Glob,Grep
+      - id: codex
+        if: steps.claude.outcome != 'success' && steps.prompt.outputs.openai == 'true'
+        continue-on-error: true
+        uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1.15
+        with:
+           openai-api-key: ${{ inputs.openai-api-key }}
+           allow-bots: true
+           permission-profile: ":workspace"
+           effort: high
+           prompt: Read ${{ steps.prompt.outputs.file }} and follow its instructions. Run checks that can run offline; CI runs the full verification separately.
+           output-file: ${{ runner.temp }}/notes/${{ inputs.name }}.codex.md
       - shell: bash
         env:
            CHECK: ${{ inputs.check }}
            EXECUTION: ${{ steps.claude.outputs.execution_file }}
+           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+           CODEX_OUTCOME: ${{ steps.codex.outcome }}
            NOTES: ${{ runner.temp }}/notes/${{ inputs.name }}.md
         run: |
-           [ -z "$EXECUTION" ] || jq -r 'map(select(.type == "result"))[-1].result // empty' "$EXECUTION" > "$NOTES" 2>/dev/null || true
+           if [ -n "$EXECUTION" ]; then
+             jq -r 'map(select(.type == "result"))[-1].result // empty' "$EXECUTION" > "$NOTES" 2>/dev/null || true
+           fi
+           if [ -s "${NOTES%.md}.codex.md" ]; then
+             printf '\n## Codex fallback\n\n' >> "$NOTES"
+             cat "${NOTES%.md}.codex.md" >> "$NOTES"
+           fi
+           if [ "$CLAUDE_OUTCOME" != success ] && [ "$CODEX_OUTCOME" != success ]; then
+             echo "::warning::Neither sync agent completed (Claude: $CLAUDE_OUTCOME; Codex: $CODEX_OUTCOME). Checking the working tree anyway."
+           fi
            eval "$CHECK"
