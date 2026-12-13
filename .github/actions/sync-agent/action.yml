@@ -1,7 +1,7 @@
 name: omp sync agent
 description: >-
-   One agent round of the upstream sync: Claude on the prompt, with Codex
-   as a fallback when Claude fails to run, then `check`. The round fails when
+   One agent round of the upstream sync: Claude on the prompt, then Codex or
+   OpenCode's free models as fallbacks, then `check`. The round fails when
    `check` fails. The agent's final message goes to $RUNNER_TEMP/notes/<name>.md.
 inputs:
    name:
@@ -70,12 +70,42 @@ runs:
            effort: high
            prompt: Read ${{ steps.prompt.outputs.file }} and follow its instructions. Run checks that can run offline; CI runs the full verification separately.
            output-file: ${{ runner.temp }}/notes/${{ inputs.name }}.codex.md
+      - id: opencode
+        name: Try OpenCode free models
+        if: steps.claude.outcome != 'success' && steps.codex.outcome != 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+           NAME: ${{ inputs.name }}
+           PROMPT_FILE: ${{ steps.prompt.outputs.file }}
+        run: |
+           set -euo pipefail
+           dir="$RUNNER_TEMP/opencode-sync"
+           asset=opencode-linux-x64.tar.gz
+           if [ ! -x "$dir/opencode" ]; then
+             mkdir -p "$dir"
+             gh release download v2.5.1 -R anomalyco/opencode -D "$dir" -p "$asset" -p SHA256SUMS --clobber
+             (cd "$dir" && grep -E " [*]?opencode-linux-x64\.tar\.gz$" SHA256SUMS | sha256sum -c -)
+             tar -xzf "$dir/$asset" -C "$dir"
+           fi
+           # The write credential is issued only in the separate push job.
+           unset GH_TOKEN GITHUB_TOKEN
+           for model in opencode/muse-ember-1.1-free opencode/hy4-flash-free; do
+             echo "Trying $model for $NAME"
+             notes="$RUNNER_TEMP/notes/$NAME.${model#opencode/}.log"
+             if timeout 60m "$dir/opencode" --standalone run --archived --auto --model "$model" \
+               --file "$PROMPT_FILE" -- 'Follow the instructions in the attached sync prompt.' 2>&1 | tee "$notes"; then
+               exit 0
+             fi
+           done
+           exit 1
       - shell: bash
         env:
            CHECK: ${{ inputs.check }}
            EXECUTION: ${{ steps.claude.outputs.execution_file }}
            CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
            CODEX_OUTCOME: ${{ steps.codex.outcome }}
+           OPENCODE_OUTCOME: ${{ steps.opencode.outcome }}
            NOTES: ${{ runner.temp }}/notes/${{ inputs.name }}.md
         run: |
            if [ -n "$EXECUTION" ]; then
@@ -85,7 +115,7 @@ runs:
              printf '\n## Codex fallback\n\n' >> "$NOTES"
              cat "${NOTES%.md}.codex.md" >> "$NOTES"
            fi
-           if [ "$CLAUDE_OUTCOME" != success ] && [ "$CODEX_OUTCOME" != success ]; then
-             echo "::warning::Neither sync agent completed (Claude: $CLAUDE_OUTCOME; Codex: $CODEX_OUTCOME). Checking the working tree anyway."
+           if [ "$CLAUDE_OUTCOME" != success ] && [ "$CODEX_OUTCOME" != success ] && [ "$OPENCODE_OUTCOME" != success ]; then
+             echo "::warning::No sync agent completed (Claude: $CLAUDE_OUTCOME; Codex: $CODEX_OUTCOME; OpenCode: $OPENCODE_OUTCOME). Checking the working tree anyway."
            fi
            eval "$CHECK"

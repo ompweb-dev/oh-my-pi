@@ -4,7 +4,7 @@ name: omp upstream sync
 # green: check out oml, merge the tag --no-ff, generate and format, build and run
 # TEST_CMD (.github/scripts/sync-verify.sh, the same BUILD_CMD/TEST_CMD as
 # omp.yml's build). A conflict goes to an agent round (.github/actions/sync-agent,
-# Claude with a Codex fallback) before the gate; a red gate gets one fix round.
+# Claude with Codex and OpenCode fallbacks) before the gate; a red gate gets one fix round.
 # The tested commit fast-forwards oml, which starts omp.yml's build and release. Anything still red
 # opens an issue and pushes nothing; the attempt's commits are kept in the
 # sync-notes artifact (attempt.bundle) to finish locally.
