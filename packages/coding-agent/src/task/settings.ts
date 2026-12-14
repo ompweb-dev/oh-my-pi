@@ -16,7 +16,6 @@ import { type ServiceTierInheritSettingValue, validateAgentServiceTierOverrides 
 import type { Model } from "@oh-my-pi/pi-ai";
 import { Effort, STANDARD_EFFORTS, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { $which, isRecord, logger, setWorktreesDir } from "@oh-my-pi/pi-utils";
-import { setFeedModelBadgeEnabled } from "@oh-my-pi/pi-tui/render/render-utils";
 import { parseEffort, type ThinkingLevelCeiling } from "../thinking/levels";
 import { compileModelPatterns, matchModelPattern } from "../utils/model-patterns";
 import { setFeedModelBadgeEnabled } from "../utils/render-utils";

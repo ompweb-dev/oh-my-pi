@@ -21,7 +21,7 @@ import {
 } from "../skillshare/installer";
 import { shortenPath } from "../utils/render-utils";
 import { clearSubmittedText } from "./helpers/draft";
-import { errorMessage, parseSubcommand } from "./helpers/parse";
+import { parseSubcommand } from "./helpers/parse";
 import { runSkillDiagnosticsPanel } from "./skill-diagnostics-panel";
 import type { SlashCommandSpec } from "./types";
 

@@ -430,9 +430,6 @@ export function clampThinkingLevelToCeiling(
 	return supported.findLast(candidate => THINKING_EFFORTS.indexOf(candidate) <= maxIndex) ?? level;
 }
 
-/** Per-session effort ceiling resolved for the model being clamped; `undefined` = uncapped. */
-export type ThinkingLevelCeiling = (model: Model | undefined) => Effort | undefined;
-
 /**
  * True when `model` can honor a thinking-effort ceiling: it either has no
  * controllable effort surface (nothing to cap) or supports at least one effort
