@@ -7,6 +7,7 @@ import { cachedEmbeddings } from "./beam/embedding-cache";
 import { recallTrustWeight, resolveTrustWeights, type TrustWeights } from "./beam/recall-trust";
 import type { BeamMemoryState, JsonValue, Metadata, RecallResult, RecallTierLabel } from "./beam/types";
 import { EpisodicGraph, extractProperNouns } from "./episodic-graph";
+import { currentEmbeddingModel, effectiveDenseMinCosine } from "./embeddings";
 import { STOP_WORDS } from "./synonyms";
 import { VeracityConsolidator } from "./veracity-consolidation";
 
@@ -117,12 +118,6 @@ export const POLYPHONIC_MAX_COMBINED_SCORE = POLYPHONIC_VOICES.length / (POLYPHO
 const TEMPORAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** Whole words only: `blast` or `Chicago` must not read as a time reference. */
 const TEMPORAL_QUERY = /\b(?:yesterday|today|recent(?:ly)?|last|latest|this (?:week|month)|ago|before)\b/i;
-/**
- * Cosine a memory needs to count as a vector-voice hit: the bar linear recall applies
- * to candidates with no keyword match. Without it the voice's nearest neighbours pad
- * every result list with unrelated memories.
- */
-const VECTOR_VOICE_MIN_COSINE = 0.65;
 /**
  * Graph voice bounds. Proactive linking makes banks dense (every memory sharing an
  * entity links to every other), so an unbounded walk grows with the cube of the bank.
@@ -314,6 +309,7 @@ export class PolyphonicRecallEngine {
 		if (queryUnit === null) return [];
 		const now = new Date().toISOString();
 		const visibility = this.#visibility("", options.channelId);
+		const minCosine = effectiveDenseMinCosine(currentEmbeddingModel());
 		const byId = new Map<string, VoiceRecallResult>();
 		for (const [table, tier] of [
 			["working_memory", "working"],
@@ -341,7 +337,7 @@ export class PolyphonicRecallEngine {
 			}
 			for (const [memoryId, vector] of vectors) {
 				const cosine = cosineAgainstUnit(queryUnit, vector);
-				if (cosine === null || cosine < VECTOR_VOICE_MIN_COSINE) continue;
+				if (cosine === null || cosine < minCosine) continue;
 				const similarity = (cosine + 1) / 2;
 				const existing = byId.get(memoryId);
 				if (existing === undefined || similarity > existing.score) {

@@ -20,6 +20,7 @@ import { recordSessionActivation } from "@oh-my-pi/pi-coding-agent/session/exit-
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
 import { restoreSession } from "@oh-my-pi/pi-coding-agent/task/restore";
+import { buildWorkPoolOutputSchema } from "@oh-my-pi/pi-coding-agent/task/workpool-yield";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { quietWorkerSettings, useMockWorkspace } from "../helpers/Ucodingagen10";
 
@@ -43,9 +44,25 @@ const thinking = { mode: "effort", efforts: [Effort.Medium, Effort.High] } as co
  * `handoff` records a prewalk handoff to `high` effort before the cut-off call;
  * `fallback` follows that handoff with a retry fallback hop back to the spawn model.
  * `preparedExtensions` are the top-level session's extensions the revived child inherits.
+ * `yields` gives the subagent the `yield` tool, which it answers with.
+ * `pause` makes the revived subagent start a background job and end its turn, pausing
+ * its run until the job's result arrives: `async-result` lets the result wake it,
+ * `user-prompt` first has the operator prompt it and get a `yield` in that pause.
+ * The job is an eval cell, which holds the run; `backgroundKind: "bash"` starts a bash
+ * job, which passes to the parent (`task.pendingJobs: handoff`) instead.
+ * `workPoolBatch` makes the subagent a workpool worker cut off in its second batch: its
+ * spawn recorded the first batch's keyed schema, its last model call the second batch's
+ * item, which it answers with a keyed `yield`.
  */
 async function restoreInterruptedChild(
-	options: { transcript?: "handoff" | "fallback"; preparedExtensions?: PreparedExtension[] } = {},
+	options: {
+		transcript?: "handoff" | "fallback";
+		preparedExtensions?: PreparedExtension[];
+		yields?: boolean;
+		pause?: "async-result" | "user-prompt";
+		backgroundKind?: "eval" | "bash";
+		workPoolBatch?: boolean;
+	} = {},
 ) {
 	const cwd = path.join(root, "home", "work");
 	await fs.mkdir(cwd, { recursive: true });
@@ -70,12 +87,20 @@ async function restoreInterruptedChild(
 			suppressBreadcrumb: true,
 		},
 	);
+	const workPoolItem = { id: "pool#3", index: 1 };
 	child.appendSessionInit({
 		systemPrompt: ["test"],
 		task: "report what notes.txt says",
-		tools: options.yields ? ["read", "yield"] : ["read"],
+		tools: options.yields || options.workPoolBatch ? ["read", "yield"] : ["read"],
 		agent: "task",
 		resolvedModel: `mock/${SPAWN_MODEL}`,
+		...(options.workPoolBatch
+			? {
+					outputSchema: buildWorkPoolOutputSchema([{ id: "pool#1", index: 1 }]),
+					outputSchemaMode: "strict" as const,
+					workPoolYieldItems: [workPoolItem],
+				}
+			: {}),
 	});
 	child.appendMessage({ role: "user", content: "report what notes.txt says", timestamp: Date.now() });
 	if (options.transcript) {
@@ -147,6 +172,9 @@ async function restoreInterruptedChild(
 					readResults[id]!.push(JSON.stringify(last.content));
 					readEfforts[id]!.push(streamOptions?.reasoning);
 					const answer = `restored: 42 (${id})`;
+					if (options.workPoolBatch) {
+						return { content: [{ type: "toolCall", name: "yield", arguments: { key: 1, data: answer } }] };
+					}
 					if (options.yields) {
 						return { content: [{ type: "toolCall", name: "yield", arguments: { data: answer } }] };
 					}
@@ -249,3 +277,24 @@ it("reports the restored subagent's definition and spawning session to subagent_
 		parent_session_file: mainFile,
 	});
 }, 20_000);
+
+it("completes a revived workpool worker's later batch against that batch's items, not its first batch's", async () => {
+	const { delivered, deliveredIds } = await restoreInterruptedChild({ workPoolBatch: true });
+
+	expect(deliveredIds).toEqual([AGENT_ID]);
+	expect(workspace.manager.getJob(AGENT_ID)?.status).toBe("completed");
+	expect(delivered).not.toContain("schema_violation");
+	expect(delivered).toContain(`restored: 42 (${SPAWN_MODEL})`);
+}, 20_000);
+
+// While the run waits on its background job the session is idle; a turn started then belongs to the same run.
+it.each(["async-result", "user-prompt"] as const)(
+	"delivers a revived subagent's answer once when a %s turn yields while its run is paused",
+	async pause => {
+		const { deliveredIds } = await restoreInterruptedChild({ yields: true, pause });
+
+		expect(deliveredIds).toEqual([AGENT_ID]);
+		expect(workspace.manager.getAllJobs().map(job => job.id)).not.toContain(`${AGENT_ID}-2`);
+	},
+	20_000,
+);

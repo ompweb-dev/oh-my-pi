@@ -253,6 +253,7 @@ function createFactory(cwd: string, eventBus?: EventBus, owner: ReviveOwnerOptio
 			getSessionId: () => "parent-session-1",
 			getCwd: () => cwd,
 			getArtifactManager: () => undefined,
+			getStorage: () => new FileSessionStorage(),
 		},
 		get sessionFile() {
 			return path.join(cwd, "parent.jsonl");

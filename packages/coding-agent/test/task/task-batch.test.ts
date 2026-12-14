@@ -8,8 +8,7 @@
  * 2. Shape validation rejects stale `schema`, `tasks`/`context` while batch
  *    is disabled, top-level `task` in batch calls, empty/invalid items,
  *    duplicate names, and a missing shared `context`.
- * 3. With `async.enabled=true`, a batch call registers one background job per
- *    item; with `async.enabled=false`, it blocks and returns merged results.
+ * 3. A managed batch registers one job per nonblocking item.
  *    Both modes forward the shared `context`; the flat form stays accepted at
  *    runtime for internal callers.
  */
@@ -329,6 +328,27 @@ describe("task.batch validation", () => {
 
 		const missing = await executeText({ tasks: [{ task: "Work." }, { name: "Beta" }] }, { "task.batch": true });
 		expect(missing).toContain("Task 2 (`Beta`) is missing `task`");
+	});
+
+	it("accepts a JSON-string tasks payload and repairs double-encoded prose", async () => {
+		mockDiscovery();
+		const spawned: Array<string | undefined> = [];
+		vi.spyOn(executorModule, "runSubprocess").mockImplementation(async options => {
+			spawned.push(options.assignment);
+			return makeResult(options.id ?? "?");
+		});
+		const tool = await TaskTool.create(createSession({ settings: { "task.batch": true, "async.enabled": false } }));
+		const tasks = JSON.stringify([
+			{ name: "Alpha", task: "line one\nline two\nline three", solutionSpace: "Open-ended" },
+		]);
+
+		const result = await tool.execute("string-tasks", {
+			context: "Shared.",
+			tasks: tasks as unknown as TaskParams["tasks"],
+		});
+
+		expect(getFirstText(result)).not.toContain("Missing `tasks`");
+		expect(spawned.join("\n")).toContain("line one\nline two\nline three");
 	});
 
 	it("requires a shared context for batch calls", async () => {

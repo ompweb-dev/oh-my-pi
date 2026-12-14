@@ -251,6 +251,7 @@ describe("createAgentSession deferred model pattern resolution", () => {
 				agent: "m1",
 				task: "Inspect the target with the tagged model.",
 			});
+			await session.asyncJobManager?.waitForAll();
 
 			expect(dispatched[0]?.modelOverride).toEqual(["runtime-provider/runtime-model"]);
 		} finally {

@@ -23,6 +23,18 @@
 - `PolyphonicRecallEngine.temporalVoice()` now takes the ids of the memories the other voices surfaced as its second argument and only scores those ([#15896](https://github.com/can1357/oh-my-pi/pull/15896) by [@andrebrait](https://github.com/andrebrait))
 - Recall omits zero-weight memories even when an explicit `veracity` filter selects them, and derived facts now obey that filter using their source memory's label; use `get(id)` for raw inspection of known-false or otherwise excluded rows ([#15896](https://github.com/can1357/oh-my-pi/pull/15896) by [@andrebrait](https://github.com/andrebrait))
 
+## [19.5.1] - 2026-12-11
+
+### Fixed
+
+- Fixed vector-only recall missing relevant memories when using Qwen3 or Harrier embedding models. These models now use a minimum cosine similarity of `0.5` instead of `0.65`. Override the threshold with the `MNEMOPI_DENSE_MIN_COSINE` environment variable or the `embeddings.denseMinCosine` setting ([#21805](https://github.com/can1357/oh-my-pi/issues/21805)).
+
+## [19.4.10] - 2026-12-09
+
+### Fixed
+
+- Fixed slow local embeddings for short recall queries, reducing automatic recall timeouts that caused fallback to keyword-only results ([#22355](https://github.com/can1357/oh-my-pi/issues/22355)).
+
 ## [19.4.8] - 2026-12-07
 
 ### Fixed

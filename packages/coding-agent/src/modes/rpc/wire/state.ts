@@ -307,7 +307,17 @@ export const stateDefs = {
 		),
 	},
 
+	PublishedShellJob: {
+		id: "string",
+		token: "number.integer",
+		label: "string",
+		"pid?": "number.integer",
+		"deadlineAt?": "number",
+		observeOnly: "boolean",
+		streams: "boolean",
+	},
 	BashResult: {
+		"backgroundJobs?": doc("PublishedShellJob[]", "Jobs the command left running, independent of its own exit code."),
 		output: "string",
 		"exitCode?": "number.integer",
 		cancelled: "boolean",
@@ -437,7 +447,7 @@ export const stateDefs = {
 	},
 	PromoteQueuedMessageResult: { promoted: "boolean" },
 	RestoredQueuedMessage: doc(
-		{ text: "string", "richText?": "unknown", "images?": "ImageContent[]" },
+		{ text: "string", "richText?": "unknown", "images?": "ImageContent[]", "audios?": "AudioContent[]" },
 		"Queued user content withdrawn from the queue, as the editor would restore it.",
 	),
 	AbortAndRestoreQueueResult: doc(
@@ -493,6 +503,10 @@ export const stateDefs = {
 		premiumRequests: "number",
 		cost: "number",
 		"credits?": "SessionCredits",
+		"tokensMissingCalls?": doc(
+			"number.integer",
+			"Calls whose provider reported no token counts: `tokens` and `cost` undercount them.",
+		),
 		"aiu?": doc("SessionAiu", "Server-reported AI credits of the session and its subagent tree."),
 		"routedModels?": "Record<string, number>",
 		"editRejections?": doc("Record<string, number>", "Failed edits by the engine's `errorKind`."),

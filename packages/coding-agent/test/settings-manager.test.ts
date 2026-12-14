@@ -12,6 +12,7 @@ import {
 	__physicalTargetSegmentsForTesting,
 	resetSettingsForTest,
 	Settings,
+	type SettingsOptions,
 } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { bindEffects } from "@oh-my-pi/pi-coding-agent/config/registry";
 
@@ -27,14 +28,16 @@ import { YAML } from "bun";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "./helpers/settings-test-state";
 import {
 	cfgSymbolPreset,
-	cfgDisplayShowTokenUsage,
+	cfgDisplayCacheMissMarker,
 	cfgAskTimeout,
 	cfgThemeDark,
 	cfgTerminalShowProgress,
 	cfgSetupVersion,
 	cfgStatusLineLeftSegments,
 	cfgSpellingAutocomplete,
+	cfgComposerPredictionTimeoutMs,
 } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { DEFAULT_USAGE_ITEMS, USAGE_ITEMS } from "@oh-my-pi/pi-coding-agent/modes/view-model/overlays/usage-row";
 import { cfgExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
 import {
 	cfgProvidersMaxInFlightRequests,
@@ -84,6 +87,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { cfgModelRoles, cfgDisabledProviders, cfgEnabledModels } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { cfgShellPath } from "@oh-my-pi/pi-coding-agent/exec/settings";
+import { cfgCompactionIdleEnabled } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 
 /** Lets microtask-coalesced setting listeners run. */
 const tick = () => Promise.resolve();
@@ -111,6 +115,254 @@ class FsCodeError extends Error {
 	}
 }
 
+type FsPromiseMethod = "realpath" | "stat" | "readlink";
+
+/** Runs `effect` the first time `method` is called on `target`, then defers to the real implementation. */
+function interceptOnce(method: FsPromiseMethod, target: string, effect: () => unknown): { fired: boolean } {
+	const methods = fs.promises as unknown as Record<FsPromiseMethod, (...args: unknown[]) => Promise<unknown>>;
+	const original = methods[method].bind(fs.promises);
+	const state = { fired: false };
+	vi.spyOn(methods, method).mockImplementation(async (candidate, ...rest) => {
+		if (!state.fired && String(candidate) === target) {
+			state.fired = true;
+			await effect();
+		}
+		return original(candidate, ...rest);
+	});
+	return state;
+}
+
+const MODEL_PRIO = roleDefaultModels();
+const prioritized = (kind: "web" | "image", head: string[]) => [
+	...head,
+	...MODEL_PRIO[kind].filter(selector => !head.includes(selector)),
+];
+const webExaCandidates = prioritized("web", ["web/exa"]);
+
+/** [config.yml object or raw text, expected values by setting id, config.yml keys after the next save, unconfigured ids] */
+type MigrationCase = readonly [
+	config: Record<string, unknown> | string,
+	expected: Record<string, unknown>,
+	saved?: Record<string, unknown>,
+	unconfigured?: string[],
+];
+
+const power = (idle: boolean, system: boolean, userActive: boolean, display: boolean) => ({
+	power: {
+		preventIdleSleep: idle,
+		preventSystemSleep: system,
+		declareUserActive: userActive,
+		preventDisplaySleep: display,
+	},
+});
+const tinyRole = { modelRoles: { tiny: "local/lfm2.5-350m" } };
+const grep = { "grep.enabled": false, "grep.contextBefore": 2, "grep.contextAfter": 5 };
+const exaOff = [{ "exa.enabled": false }, { exa: { enabled: false } }] as const;
+const codexWeb = ["openai-codex/gpt-5.5", "openai-codex/gpt-5.6"];
+const stopSmart = { "features.unexpectedStopDetection": "smart" };
+
+const migrationCases: MigrationCase[] = [
+	[{ ask: { timeout: 2000 } }, { "ask.timeout": 2000 }],
+	[{ snapcompact: { systemPrompt: false } }, { "snapcompact.systemPrompt": "none" }],
+	[{ spelling: { autocomplete: false } }, { "spelling.autocomplete": "off" }],
+	[{ compaction: { strategy: "context-full", remoteEnabled: false } }, { "compaction.methodOrder": ["soft"] }],
+	[{ inspect_image: { mode: "on", timeoutMs: 42 } }, { "images.questionTimeoutMs": 42 }, { inspect_image: undefined }],
+	// Full-size images are an opt-in under the new key: an old `autoResize: false` must not carry over.
+	[{ images: { autoResize: false } }, { "images.noAutoResize": false }, { images: { autoResize: undefined } }],
+	[{ "images.autoResize": false }, { "images.noAutoResize": false }, { "images.autoResize": undefined }],
+	[
+		{ task: { isolation: { mode: "none" } } },
+		{ "task.isolation.enabled": false, "isolation.backend": "auto" },
+		{ task: { isolation: { enabled: false } } },
+	],
+	[{ "task.isolation.mode": "reflink" }, { "task.isolation.enabled": true, "isolation.backend": "reflink" }],
+	[
+		{ task: { isolation: { mode: "worktree" } }, isolation: { backend: "fuse-overlay" } },
+		{ "task.isolation.enabled": true, "isolation.backend": "overlayfs" },
+	],
+	[
+		{ task: { isolation: { enabled: false, mode: "reflink" } } },
+		{ "task.isolation.enabled": false, "isolation.backend": "reflink" },
+	],
+	[{ exa: { enabled: true, enableSearch: false, enableResearcher: true, enableWebsets: true } }, ...exaOff],
+	[
+		`"exa.enabled": true\n"exa.enableSearch": false\n"exa.enableResearcher": true\n"exa.enableWebsets": true\n`,
+		...exaOff,
+	],
+	[{ exa: { enableResearcher: true, enableWebsets: true } }, { "exa.enabled": true }, { exa: undefined }],
+	[
+		{ computer: { backend: "auto", enabled: true }, "computer.backend": "native" },
+		{ "computer.enabled": true },
+		{ computer: { enabled: true } },
+	],
+	[
+		{ computer: { backgroundFallback: "refuse", enabled: true } },
+		{ "computer.takeover": "refuse" },
+		{ computer: { enabled: true, takeover: "refuse" } },
+	],
+	[
+		{ computer: { backgroundFallback: "takeover", enabled: true } },
+		{ "computer.takeover": "fallback" },
+		{ computer: { enabled: true } },
+	],
+	[{ providers: { tinyModel: "lfm2-350m" } }, tinyRole, { ...tinyRole, providers: undefined }],
+	[
+		'"providers.tinyModel": lfm2-350m\n',
+		tinyRole,
+		{ ...tinyRole, providers: undefined, "providers.tinyModel": undefined },
+	],
+	[{ hindsight: { dynamicBankId: true } }, { "hindsight.scoping": "per-project" }],
+	[{ hindsight: { dynamicBankId: true, scoping: "global" } }, { "hindsight.scoping": "global" }],
+	[{ hindsight: { agentName: "ada-cli" } }, { "hindsight.bankId": "ada-cli" }],
+	[
+		{ memory: { backend: "mnemosyne" }, mnemosyne: { dbPath: "/tmp/old.db", scoping: "global" } },
+		{ "memory.backend": "mnemopi", "mnemopi.dbPath": "/tmp/old.db", "mnemopi.scoping": "global" },
+	],
+	[{ mnemosyne: { dbPath: "/tmp/old.db" }, mnemopi: { dbPath: "/tmp/new.db" } }, { "mnemopi.dbPath": "/tmp/new.db" }],
+	[
+		{
+			tts: { localVoice: "bm_george" },
+			speech: { voice: "af_bella" },
+			modelRoles: { speech: "local/kokoro", dictation: "local/parakeet-tdt-0.6b-v3" },
+			retry: { fallbackChains: { dictation: ["local/parakeet-tdt-0.6b-v3", "openai/gpt-transcribe"] } },
+		},
+		{
+			"tts.localVoice": "edwin",
+			"speech.voice": "harper",
+			modelRoles: { speech: "local/phonon-31m", dictation: "local/fluid-speech-pro" },
+			"retry.fallbackChains": { dictation: ["local/fluid-speech-pro", "openai/gpt-transcribe"] },
+		},
+	],
+	[
+		{ task: { eager: true }, todo: { eager: true } },
+		{ "task.eager": "always", "todo.eager": "always" },
+	],
+	// Consumers treat any non-`default` value as enabled, so an un-coerced `false` would read as ON.
+	[
+		{ task: { eager: false }, todo: { eager: false } },
+		{ "task.eager": "default", "todo.eager": "default" },
+	],
+	[{ features: { unexpectedStopDetection: true } }, stopSmart],
+	[{ features: { unexpectedStopDetection: false } }, { "features.unexpectedStopDetection": "none" }],
+	['"features.unexpectedStopDetection": true\n', stopSmart],
+	['"features.unexpectedStopDetection": false\nfeatures:\n  unexpectedStopDetection: smart\n', stopSmart],
+	[
+		{ display: { hideToolActivity: true } },
+		{ "display.toolActivity": "hidden" },
+		{ display: { toolActivity: "hidden", cacheMissMarker: true } },
+	],
+	[
+		{ display: { hideToolActivity: false } },
+		{ "display.toolActivity": "detailed" },
+		{ display: { toolActivity: "detailed", cacheMissMarker: true } },
+	],
+	['"display.hideToolActivity": true\ndisplay:\n  toolActivity: concise\n', { "display.toolActivity": "concise" }],
+	// The turn footer always showed; the old toggles added the request row's metrics and its Δ.
+	[
+		{ display: { showTokenUsage: true, showTurnTime: true } },
+		// Request cost and duration never showed before, so they do not migrate on.
+		{
+			"display.usage.items": [
+				...USAGE_ITEMS.filter(
+					item => item !== "request.delta" && item !== "request.cost" && item !== "request.duration",
+				),
+				"request.delta",
+			],
+		},
+	],
+	[{ display: { showTokenUsage: false, showTurnTime: true } }, { "display.usage.items": [...DEFAULT_USAGE_ITEMS] }],
+	// Quoted-dotted `false` too: it must still override a lower layer's migrated `true`.
+	['"display.showTokenUsage": false\n', { "display.usage.items": [...DEFAULT_USAGE_ITEMS] }],
+	[
+		'"display.showTokenUsage": true\ndisplay:\n  usage:\n    items: [request.rate]\n',
+		{ "display.usage.items": ["request.rate"] },
+	],
+	[{ search: { enabled: false, contextBefore: 2, contextAfter: 5 } }, grep],
+	[{ "search.enabled": false, "search.contextBefore": 2, "search.contextAfter": 5 }, grep],
+	[
+		{ search: { enabled: false }, grep: { enabled: true }, "search.enabled": false, "grep.enabled": true },
+		{ "grep.enabled": true },
+	],
+	[
+		{ find: { enabled: true }, glob: { enabled: false } },
+		{ "find.enabled": "on", "glob.enabled": false },
+	],
+	[
+		{ dev: { autoqa: { consent: "granted" } }, todo: { reminders: { max: 5 } } },
+		{ "dev.autoqaConsent": "granted", "dev.autoqa": true, "todo.remindersMax": 5, "todo.reminders": true },
+		undefined,
+		["dev.autoqa", "todo.reminders"],
+	],
+	[
+		`"dev.autoqa.consent": denied\n"todo.reminders.max": 2\n`,
+		{ "dev.autoqaConsent": "denied", "todo.remindersMax": 2, "todo.reminders": true },
+		undefined,
+		["dev.autoqa"],
+	],
+	[
+		{
+			dev: { autoqa: { consent: "denied" }, autoqaConsent: "granted" },
+			todo: { reminders: { max: 1 }, remindersMax: 9 },
+		},
+		{ "dev.autoqaConsent": "granted", "todo.remindersMax": 9 },
+		undefined,
+		["dev.autoqa"],
+	],
+	[
+		`dev:\n  autoqa: true\n"dev.autoqa.consent": unset\ntodo:\n  reminders: false\n"todo.reminders.max": 4\n`,
+		{ "dev.autoqa": true, "dev.autoqaConsent": "unset", "todo.reminders": false, "todo.remindersMax": 4 },
+	],
+	// Dead BM25-discovery keys have no mapping: tools.commands keeps its own default.
+	[
+		{ tools: { discoveryMode: "off", essentialOverride: ["read"] }, mcp: { discoveryMode: "auto" } },
+		{ "tools.commands": true },
+		undefined,
+		["tools.commands"],
+	],
+	[power(true, true, false, false), { "power.sleepPrevention": "system" }],
+	[power(true, false, false, true), { "power.sleepPrevention": "display" }],
+	[power(true, false, true, false), { "power.sleepPrevention": "system" }],
+	[power(false, false, false, false), { "power.sleepPrevention": "off" }],
+	// The old default was preventIdleSleep=true, so an unset idle key still means idle.
+	[{ power: { preventDisplaySleep: false } }, { "power.sleepPrevention": "idle" }],
+	[{ "power.preventIdleSleep": true, "power.preventDisplaySleep": true }, { "power.sleepPrevention": "display" }],
+	[{ power: { sleepPrevention: "off", preventIdleSleep: true } }, { "power.sleepPrevention": "off" }],
+	// Independently configured Codex web selectors are not the old generated pair, so they are not repaired.
+	[{ retry: { fallbackChains: { web: codexWeb } } }, { "retry.fallbackChains": { web: codexWeb } }],
+	// A legacy Gemini wire tier stays ahead of non-Gemini fallbacks.
+	[
+		{ providers: { webSearch: "gemini", webSearchGeminiModel: "gemini-3.8-flash-high" } },
+		{ modelRoles: { web: "google/gemini-3.8-flash-high" } },
+	],
+	// Nested legacy values win over flat forms.
+	[
+		{ providers: { webSearchOrder: ["exa"] }, "providers.webSearchOrder": ["gemini"] },
+		{ modelRoles: { web: webExaCandidates[0] }, "retry.fallbackChains": { web: webExaCandidates.slice(1) } },
+	],
+	// Legacy defaults are dropped without materializing kind roles.
+	[
+		{
+			providers: {
+				webSearch: "auto",
+				webSearchOrder: [],
+				webSearchExclude: [],
+				webSearchGeminiModel: "",
+				image: "auto",
+				imageOrder: [],
+				tts: "auto",
+				judgmentProvider: "auto",
+				autoThinkingModel: "online",
+				unexpectedStopModel: "online",
+				tinyModel: "online",
+				memoryModel: "online",
+			},
+			stt: { modelName: "parakeet" },
+		},
+		{ modelRoles: {}, "retry.fallbackChains": {} },
+		{ modelRoles: undefined, retry: undefined, providers: undefined, stt: undefined },
+	],
+];
+
 describe("Settings", () => {
 	let settingsState: SettingsTestState | undefined;
 	let tempDir: TempDir;
@@ -129,23 +381,6 @@ describe("Settings", () => {
 		fs.mkdirSync(agentDir, { recursive: true });
 		fs.mkdirSync(getProjectAgentDir(projectDir), { recursive: true });
 	});
-
-	const getConfigPath = () => path.join(agentDir, "config.yml");
-	const withCanonicalParent = async (filePath: string) =>
-		path.join(await fs.promises.realpath(path.dirname(filePath)), path.basename(filePath));
-
-	const writeSettings = async (settings: Record<string, unknown>) => {
-		await Bun.write(getConfigPath(), YAML.stringify(settings, null, 2));
-	};
-
-	const readSettings = async (): Promise<Record<string, unknown>> => {
-		const file = Bun.file(getConfigPath());
-		if (!(await file.exists())) return {};
-		const content = await file.text();
-		const parsed = YAML.parse(content);
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-		return parsed as Record<string, unknown>;
-	};
 
 	afterEach(async () => {
 		vi.restoreAllMocks();
@@ -182,6 +417,40 @@ describe("Settings", () => {
 			expect(cfgEnabledModels.get(settings)).toEqual(["openai/second"]);
 		});
 	});
+	const getConfigPath = () => path.join(agentDir, "config.yml");
+	const projectConfigPath = () => path.join(getProjectAgentDir(projectDir), "config.yml");
+	const projectSettingsJson = () => path.join(getProjectAgentDir(projectDir), "settings.json");
+	const init = (options: SettingsOptions = {}) => Settings.init({ cwd: projectDir, agentDir, ...options });
+	const withCanonicalParent = async (filePath: string) =>
+		path.join(await fs.promises.realpath(path.dirname(filePath)), path.basename(filePath));
+	const writeYaml = (filePath: string, value: unknown) => Bun.write(filePath, YAML.stringify(value, null, 2));
+	const readYaml = async (filePath: string) => YAML.parse(await Bun.file(filePath).text()) as Record<string, unknown>;
+	const writeSettings = (settings: Record<string, unknown>) => writeYaml(getConfigPath(), settings);
+	const readSettings = async (): Promise<Record<string, unknown>> =>
+		(await Bun.file(getConfigPath()).exists()) ? readYaml(getConfigPath()) : {};
+	const brokenBackups = (dir: string) => fs.readdirSync(dir).filter(name => name.startsWith("config.yml.broken-"));
+	/** Touches an unrelated key so the (migrated) tree is written back, then returns config.yml. */
+	const saveTouched = async (settings: Settings) => {
+		cfgDisplayCacheMissMarker.set(settings, true);
+		await settings.flush();
+		return readSettings();
+	};
+	const linkConfig = (target: string) => fs.promises.symlink(target, getConfigPath(), "file");
+	const expectConfigLinked = () => expect(fs.lstatSync(getConfigPath()).isSymbolicLink()).toBe(true);
+	const saveVersion = async (version: number) => {
+		const settings = await init();
+		cfgSetupVersion.set(settings, version);
+		await settings.flush();
+	};
+	/** config.yml -> mid.yml -> final.yml, with final.yml missing. */
+	const linkDanglingChain = async () => {
+		const finalPath = tempDir.join("final-config.yml");
+		const midPath = tempDir.join("mid-config.yml");
+		await fs.promises.symlink(finalPath, midPath, "file");
+		await linkConfig(midPath);
+		return { finalPath, midPath };
+	};
+	const silenceWarnings = () => vi.spyOn(logger, "warn").mockImplementation(() => {});
 
 	describe("main config file selection", () => {
 		it("loads and updates an existing config.yaml without creating config.yml", async () => {
@@ -1360,6 +1629,34 @@ describe("Settings", () => {
 	});
 
 	describe("live persisted reload", () => {
+		it("applies edits to the main config at its overlay position before saving", async () => {
+			const base = tempDir.join("config-base.yml");
+			const later = tempDir.join("config-later.yml");
+			await writeYaml(base, {
+				compaction: { idleEnabled: false },
+				modelRoles: { default: "openai/base", smol: "openai/base-smol" },
+			});
+			await writeSettings({ modelRoles: { default: "openai/local" } });
+			await writeYaml(later, { modelRoles: { smol: "openai/later" } });
+			const settings = await init({ configFiles: [base, getConfigPath(), later] });
+
+			cfgCompactionIdleEnabled.set(settings, true);
+			settings.setModelRole("default", "openai/new");
+			settings.setModelRole("smol", "openai/local-smol");
+			expect(cfgCompactionIdleEnabled.get(settings)).toBe(true);
+			expect(settings.getModelRole("default")).toBe("openai/new");
+			expect(settings.getModelRole("smol")).toBe("openai/later");
+
+			await settings.reloadFromDisk();
+			expect(cfgCompactionIdleEnabled.get(settings)).toBe(true);
+			expect(settings.getModelRole("default")).toBe("openai/new");
+			expect(settings.getModelRole("smol")).toBe("openai/later");
+
+			settings.setModelRole("default", undefined);
+			expect(settings.getModelRole("default")).toBe("openai/base");
+			await settings.flush();
+		});
+
 		it("rejects malformed live configs without moving them aside or replacing effective settings", async () => {
 			const projectConfigPath = path.join(projectDir, ".omp", "config.yml");
 			await writeSettings({
@@ -1529,13 +1826,13 @@ describe("Settings", () => {
 	describe("get()", () => {
 		it("resolves overrides, schema defaults, and falsey values", () => {
 			const isolated = Settings.isolated({
-				"display.showTokenUsage": false,
+				"display.cacheMissMarker": false,
 				setupVersion: 0,
 				shellPath: "",
 				enabledModels: [],
 			});
 
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(false);
+			expect(cfgDisplayCacheMissMarker.get(isolated)).toBe(false);
 			expect(cfgSetupVersion.get(isolated)).toBe(0);
 			expect(cfgShellPath.get(isolated)).toBe("");
 			expect(cfgEnabledModels.get(isolated)).toEqual([]);
@@ -1556,15 +1853,13 @@ describe("Settings", () => {
 		it("invalidates cached resolved values after set, override, and clearOverride", () => {
 			const isolated = Settings.isolated();
 
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(false);
-			cfgDisplayShowTokenUsage.set(isolated, true);
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(true);
-
-			cfgDisplayShowTokenUsage.override(isolated, false);
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(false);
-
-			cfgDisplayShowTokenUsage.clearOverride(isolated);
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(true);
+			expect(cfgDisplayCacheMissMarker.get(isolated)).toBe(false);
+			cfgDisplayCacheMissMarker.set(isolated, true);
+			expect(cfgDisplayCacheMissMarker.get(isolated)).toBe(true);
+			cfgDisplayCacheMissMarker.override(isolated, false);
+			expect(cfgDisplayCacheMissMarker.get(isolated)).toBe(false);
+			cfgDisplayCacheMissMarker.clearOverride(isolated);
+			expect(cfgDisplayCacheMissMarker.get(isolated)).toBe(true);
 		});
 
 		it("isolates mutable defaults between instances and from the schema", () => {
@@ -2178,7 +2473,7 @@ describe("Settings", () => {
 					expect(cfgModelRoles.get(settings)).toEqual(expectedRoles);
 					expect(cfgRetryFallbackChains.get(settings)).toEqual(expectedChains);
 
-					cfgDisplayShowTokenUsage.set(settings, true);
+					cfgDisplayCacheMissMarker.set(settings, true);
 					await settings.flush();
 					const saved = await readSettings();
 					expect(saved.modelRoles ?? {}).toEqual(expectedRoles);
@@ -2270,7 +2565,7 @@ describe("Settings", () => {
 
 			expect(cfgModelRoles.get(settings)).toEqual({});
 			expect(cfgRetryFallbackChains.get(settings)).toEqual({});
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			const saved = await readSettings();
 			expect(saved.modelRoles).toBeUndefined();
@@ -2364,7 +2659,7 @@ describe("Settings", () => {
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
 			expect(cfgImagesQuestionTimeoutMs.get(settings)).toBe(42);
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			expect((await readSettings()).inspect_image).toBeUndefined();
 		});
@@ -2376,7 +2671,7 @@ describe("Settings", () => {
 
 			expect(cfgTaskIsolationEnabled.get(settings)).toBe(false);
 			expect(cfgIsolationBackend.get(settings)).toBe("auto");
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			const saved = await readSettings();
 			expect((saved.task as Record<string, Record<string, unknown>>).isolation).toEqual({ enabled: false });
@@ -2422,7 +2717,7 @@ describe("Settings", () => {
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
 			expect(cfgExaEnabled.get(settings)).toBe(false);
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			expect((await readSettings()).exa).toEqual({ enabled: false });
 		});
@@ -2436,7 +2731,7 @@ describe("Settings", () => {
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
 			expect(cfgExaEnabled.get(settings)).toBe(false);
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			expect((await readSettings()).exa).toEqual({ enabled: false });
 		});
@@ -2447,7 +2742,7 @@ describe("Settings", () => {
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
 			expect(cfgExaEnabled.get(settings)).toBe(true);
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			expect((await readSettings()).exa).toBeUndefined();
 		});
@@ -2458,7 +2753,7 @@ describe("Settings", () => {
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
 			expect(cfgComputerEnabled.get(settings)).toBe(true);
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			expect((await readSettings()).computer).toEqual({ enabled: true });
 		});
@@ -2469,7 +2764,7 @@ describe("Settings", () => {
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
 			expect(settings.getModelRole("tiny")).toBe("local/lfm2.5-350m");
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			const saved = await readSettings();
 			expect(saved.modelRoles).toEqual({ tiny: "local/lfm2.5-350m" });
@@ -2482,7 +2777,7 @@ describe("Settings", () => {
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
 			expect(settings.getModelRole("tiny")).toBe("local/lfm2.5-350m");
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			const saved = await readSettings();
 			expect(saved.modelRoles).toEqual({ tiny: "local/lfm2.5-350m" });
@@ -2648,11 +2943,11 @@ describe("Settings", () => {
 			expect(fs.readFileSync(path.join(agentDir, "last-changelog-version"), "utf8")).toBe("0.40.0");
 
 			// Key stripped from config.yml on the next save.
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 			const onDisk = await readSettings();
 			expect("lastChangelogVersion" in onDisk).toBe(false);
-			expect((onDisk.display as Record<string, unknown>).showTokenUsage).toBe(true);
+			expect((onDisk.display as Record<string, unknown>).cacheMissMarker).toBe(true);
 		});
 
 		it("never clobbers an existing marker with the legacy config value", async () => {
@@ -2791,7 +3086,7 @@ describe("Settings", () => {
 			expect(cfgTodoRemindersMax.get(settings)).toBe(1);
 
 			// Touch an unrelated key so the migrated tree is written back.
-			cfgDisplayShowTokenUsage.set(settings, true);
+			cfgDisplayCacheMissMarker.set(settings, true);
 			await settings.flush();
 
 			const onDisk = await readSettings();
@@ -2825,6 +3120,23 @@ describe("Settings", () => {
 			expect(cfgToolsCommands.isConfigured(settings)).toBe(false);
 		});
 
+		it("moves legacy lastChangelogVersion into the marker file without clobbering an existing marker", async () => {
+			const markerPath = path.join(agentDir, "last-changelog-version");
+			await writeSettings({ lastChangelogVersion: "0.40.0" });
+
+			const onDisk = await saveTouched(await init());
+
+			expect(fs.readFileSync(markerPath, "utf8")).toBe("0.40.0");
+			expect("lastChangelogVersion" in onDisk).toBe(false);
+			expect((onDisk.display as Record<string, unknown>).cacheMissMarker).toBe(true);
+
+			fs.writeFileSync(markerPath, "0.41.0");
+			await writeSettings({ lastChangelogVersion: "0.40.0" });
+			resetSettingsForTest();
+			await init();
+			expect(fs.readFileSync(markerPath, "utf8")).toBe("0.41.0");
+		});
+
 		it("migrates from settings.json containing comments", async () => {
 			const jsonPath = path.join(agentDir, "settings.json");
 			await fs.promises.writeFile(
@@ -2833,13 +3145,13 @@ describe("Settings", () => {
 					// This is a comment
 					"display": {
 						/* Multiline comment */
-						"showTokenUsage": true
+						"cacheMissMarker": true
 					}
 				}`,
 			);
 
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
-			expect(cfgDisplayShowTokenUsage.get(settings)).toBe(true);
+			expect(cfgDisplayCacheMissMarker.get(settings)).toBe(true);
 			expect(fs.existsSync(jsonPath)).toBe(false);
 			expect(fs.existsSync(`${jsonPath}.bak`)).toBe(true);
 		});
@@ -3175,5 +3487,23 @@ describe("Settings", () => {
 			expect(cfgSymbolPreset.get(settings)).toBe("unicode");
 			expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(claudeSettings));
 		});
+	});
+});
+
+describe("composer.predictionTimeoutMs", () => {
+	it("refuses a composer.predictionTimeoutMs that would arm an instant or invalid deadline, and takes any value from one second up", async () => {
+		using dir = TempDir.createSync("pi-prediction-timeout-");
+		const fromConfig = async (yaml: string) => {
+			await Bun.write(`${dir.path()}/config.yml`, `composer:\n  predictionTimeoutMs: ${yaml}\n`);
+			return cfgComposerPredictionTimeoutMs.get(
+				await Settings.loadReadOnly({ agentDir: dir.path(), cwd: dir.path() }),
+			);
+		};
+		// A typo, a negative, too short for a prediction to ever arrive, beyond what AbortSignal.timeout
+		// accepts (it throws and kills the process), and a quoted number.
+		for (const yaml of ["soon", "-5", "500", "1e16", '"45000"']) {
+			await expect(fromConfig(yaml)).rejects.toThrow(/composer\.predictionTimeoutMs/);
+		}
+		expect(await fromConfig("1200")).toBe(1200);
 	});
 });

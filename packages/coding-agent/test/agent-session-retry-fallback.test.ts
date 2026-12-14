@@ -1,6 +1,33 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
+import {
+	account,
+	applied,
+	bundled,
+	errorStream,
+	type FallbackRun,
+	type FallbackSetup,
+	finalizeCodexCapacityError,
+	GPT4O,
+	HAIKU,
+	lastAssistant,
+	MINI,
+	type Responder,
+	type RetryFallbackHarness,
+	retriesExhaustedErrorStream,
+	retrySettings,
+	SONNET,
+	FLASH,
+	sel,
+	textStream,
+	turn,
+	useRetryFallbackHarness,
+	scriptedAgent,
+	type Reply,
+	recordEvents,
+} from "./helpers/retry-fallback-harness";
+import { fixedAdvisorTools } from "./helpers/agent-session-setup";
 import { type } from "@oh-my-pi/omptype";
 import { Agent, type AgentTool } from "@oh-my-pi/pi-agent-core";
 import { createCompactionSummaryMessage } from "@oh-my-pi/pi-agent-core/compaction";
@@ -28,13 +55,13 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { resolveModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-models";
 import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { parseModelString } from "@oh-my-pi/pi-tui/overlays/model-selector";
+import { parseModelString } from "@oh-my-pi/pi-coding-agent/config/model-selector";
 import { parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { editVariantForModel } from "@oh-my-pi/pi-coding-agent/utils/edit-mode";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { initTheme } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
 import { AgentSession, type AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import {
@@ -47,8 +74,11 @@ import { convertToLlm, USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/se
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { __resetDirsFromEnvForTests, setAgentDir, TempDir, withTimeout } from "@oh-my-pi/pi-utils";
 import * as autoThinkingClassifier from "@oh-my-pi/pi-coding-agent/auto-thinking/classifier";
-import { AUTO_THINKING, type ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
+import { AUTO_THINKING } from "@oh-my-pi/pi-coding-agent/thinking/levels";
+import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
 import { mockSchedulerWaitWithClock } from "./helpers/mock-scheduler-clock";
+import { scheduler } from "node:timers/promises";
+import type { ModelRefreshStrategy } from "@oh-my-pi/pi-catalog/model-manager";
 import { restoreEnvValue } from "./helpers/settings-test-state";
 
 import { cfgRetryUsageReservePolicy } from "@oh-my-pi/pi-coding-agent/session/settings";
@@ -167,30 +197,265 @@ function thinkingLoopErrorStream(model: Model<Api>): AssistantMessageEventStream
 	return stream;
 }
 
-/** Finalize a real Codex `turn_rate_limit_exceeded` 429 the way the provider does. */
-async function finalizeCodexCapacityError(retryAfterSeconds: string): Promise<AIError.FinalizeResult> {
-	const response = new Response(
-		JSON.stringify({
-			error: {
-				type: "rate_limit_error",
-				code: "turn_rate_limit_exceeded",
-				message: "Codex is at capacity, please try again later",
-			},
-		}),
-		{
-			status: 429,
-			headers: {
-				"retry-after": retryAfterSeconds,
-				"x-codex-primary-used-percent": "14",
-				"x-codex-primary-reset-at": String(Math.floor(Date.now() / 1000) + 3 * 60 * 60),
-			},
-		},
-	);
-	return AIError.finalize(await CodexApiError.fromResponse(response), {
-		api: "openai-codex-responses",
-		provider: "openai-codex",
-		model: "gpt-5.6-sol",
+function untilEvent(session: AgentSession, match: (event: AgentSessionEvent) => boolean): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	session.subscribe(event => {
+		if (match(event)) resolve();
 	});
+	return promise;
+}
+
+const isAdvisorUnavailable = (event: AgentSessionEvent) =>
+	event.type === "notice" && event.source === "advisor" && event.message.includes("unavailable");
+const isFallbackSucceeded = (event: AgentSessionEvent) => event.type === "retry_fallback_succeeded";
+
+type AdvisorSetup = Pick<FallbackSetup, "model" | "chains" | "settings" | "roles" | "respond" | "session">;
+
+/** A session (main agent on MINI by default) with the advisor enabled and answering through `respond`. */
+function advisorRun(h: RetryFallbackHarness, setup: AdvisorSetup) {
+	const advisor = scriptedAgent(bundled(MINI), setup.respond);
+	const run = h.fallback({
+		model: setup.model ?? MINI,
+		chains: setup.chains,
+		settings: { "advisor.syncBacklog": "1", ...setup.settings },
+		roles: setup.roles,
+		session: { advisorStreamFn: advisor.agent.streamFn, ...setup.session },
+	});
+	run.session.setAdvisorEnabled(true);
+	return { ...run, advisor };
+}
+
+/** A quota failure whose reset hint cools the advisor's primary for about a second. */
+const ADVISOR_QUOTA_1S =
+	"Devin stream error failed_precondition: Your daily usage quota has been exhausted. Your quota will reset after 1s.";
+
+/**
+ * An advisor on sonnet that falls back to flash on {@link ADVISOR_QUOTA_1S}, answering through `flash`;
+ * its `read` tool moves a frozen clock by its `ms` argument.
+ */
+function readLoopAdvisorRun(h: RetryFallbackHarness, flash: Reply[]) {
+	vi.spyOn(h.authStorage.limits, "markReached").mockResolvedValue({ switched: false });
+	const { tool, moves } = clockTool(frozenClock(), "read");
+	const run = advisorRun(h, {
+		chains: { advisor: [FLASH] },
+		roles: { advisor: ADVISOR_HIGH },
+		respond: { [SONNET]: [{ throw: ADVISOR_QUOTA_1S }], [FLASH]: flash },
+		session: { advisorTools: fixedAdvisorTools(tool) },
+	});
+	return { ...run, moves };
+}
+
+/** Advisor whose fallback chain is checked against native-compaction replay compatibility. */
+function nativeReplayAdvisorRun(
+	h: RetryFallbackHarness,
+	policy: string,
+	primary: Model<Api>,
+	chain: Model<Api>[],
+	respond: AdvisorSetup["respond"],
+) {
+	vi.spyOn(h.registry, "getAvailable").mockReturnValue([primary, ...chain]);
+	vi.spyOn(h.authStorage.limits, "markReached").mockResolvedValue({ switched: false });
+	return advisorRun(h, {
+		model: primary,
+		chains: { advisor: chain.map(sel) },
+		settings: { "compaction.methodOrder": policy === "remote-disabled" ? ["soft"] : ["remote", "soft"] },
+		roles: { advisor: sel(primary) },
+		respond,
+	});
+}
+
+function remoteCompactionDisabled(model: Model<Api>): Model<Api> {
+	return { ...model, remoteCompaction: { ...model.remoteCompaction, enabled: false } };
+}
+
+/** The advisor's replayed native history appears exactly once on the Responses wire. */
+function expectSingleNativeReplay(advisor: Agent, context: Context) {
+	const params = buildParams(advisor.state.model as Model<"openai-responses">, context, undefined, undefined);
+	const wire = JSON.stringify(params.params.input);
+	expect(wire.match(/retained-advisor-transition-decision/g)).toHaveLength(1);
+	expect(wire.match(/native-advisor-transition-state/g)).toHaveLength(1);
+}
+
+const OPUS = "anthropic/claude-opus-4-5";
+const CODEX_SOL = "openai-codex/gpt-5.6-sol";
+const RATE_LIMITED_ONCE: MockResponse[] = [{ throw: "rate limit exceeded retry-after-ms=60000" }];
+const OVERLOADED_THROW: MockResponse = { throw: "503 overloaded_error: provider returned error" };
+const HARD_ERROR: MockResponse = { throw: "unrecoverable model quirk" };
+const UNAVAILABLE = "503 Service Unavailable";
+const USAGE_LIMIT = "429 usage_limit_reached";
+const SIGNED_SEED: MockResponse = {
+	content: [
+		{ type: "thinking", thinking: "Signed Sonnet reasoning.", thinkingSignature: "sonnet-signature" },
+		"Seeded turn",
+	],
+};
+const ANTHROPIC_TPM_429: MockResponse = {
+	throw: '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your organization\'s rate limit of 10,000,000 input tokens per minute (org: test-org, model: claude-sonnet-4-5). Reduce the prompt length or the maximum tokens requested, or try again later."}} retry-after-ms=1',
+};
+
+/** Runs a turn answered with Sonnet-signed thinking (attributed to Sonnet), then a second turn. */
+async function turnAfterSignedSeed({ session, agent }: FallbackRun): Promise<void> {
+	await turn(session, "Seed signed thinking");
+	const seeded = agent.state.messages.findLast((message): message is AssistantMessage => message.role === "assistant");
+	if (!seeded) throw new Error("Expected seeded assistant message");
+	const signer = bundled(SONNET);
+	seeded.api = signer.api;
+	seeded.provider = signer.provider;
+	seeded.model = signer.id;
+	await turn(session);
+}
+
+/** A finalized Anthropic 429 whose body is `message`. */
+function finalizeAnthropic429(message: string): () => Promise<AIError.FinalizeResult> {
+	return () =>
+		AIError.finalize(Object.assign(new Error(message), { status: 429 }), {
+			api: "anthropic-messages",
+			provider: "anthropic",
+			model: "claude-sonnet-4-5",
+		});
+}
+
+/** A `cyber` classifier refusal declining with `explanation`. */
+function cyberRefusal(explanation = "Declined.", fields: Partial<MockResponse> = {}): MockResponse {
+	return {
+		stopReason: "error",
+		stopDetails: { type: "refusal", category: "cyber", explanation },
+		errorMessage: `Refusal (cyber): ${explanation}`,
+		...fields,
+	};
+}
+
+/** Give the latest assistant turn `model`'s identity, as its real provider would have stamped it (the mock stamps its own). */
+function restampLastAssistant(agent: Agent, model: Model<Api>): void {
+	const message = agent.state.messages.findLast((entry): entry is AssistantMessage => entry.role === "assistant");
+	if (!message) throw new Error("Expected an assistant message");
+	message.api = model.api;
+	message.provider = model.provider;
+	message.model = model.id;
+}
+
+const RATE_LIMITED = { throw: "rate limit exceeded retry-after-ms=200" };
+const COOLDOWN_REVERT = { "retry.fallbackRevertPolicy": "cooldown-expiry" };
+const COMPACTING = {
+	"compaction.enabled": true,
+	"compaction.methodOrder": ["soft"],
+	"compaction.thresholdPercent": 80,
+	"compaction.thresholdTokens": -1,
+	"contextPromotion.enabled": true,
+};
+/** ~15k estimated tokens: over a 4000 window (80% => 3200), far under a 1M one. */
+const BIG_TEXT = "lorem ipsum ".repeat(5000);
+const CODEX = "openai-codex/gpt-5.6-sol";
+const GLM = "openrouter/z-ai/glm-4.7";
+
+/** Freeze `Date.now`; the result advances the frozen clock. */
+function frozenClock(): (ms: number) => void {
+	let now = Date.now();
+	vi.spyOn(Date, "now").mockImplementation(() => now);
+	return ms => {
+		now += ms;
+	};
+}
+
+/** A tool named `name` that moves the clock `advance` controls by its `ms` argument; `moves` records each call. */
+function clockTool(advance: (ms: number) => void, name = "wait") {
+	const toolSchema = type({ ms: type("number") });
+	const moves: number[] = [];
+	const tool: AgentTool<typeof toolSchema, { ms: number }> = {
+		name,
+		label: "Wait",
+		description: "Let time pass",
+		parameters: toolSchema,
+		async execute(_toolCallId, params) {
+			advance(params.ms);
+			moves.push(params.ms);
+			return { content: [{ type: "text", text: `waited ${params.ms}ms` }], details: params };
+		},
+	};
+	return { tool, moves };
+}
+
+/** A tool call of the {@link clockTool} named `name`. */
+function waitCall(ms: number, name = "wait"): ToolCall {
+	return { type: "toolCall", id: `${name}-${ms}`, name, arguments: { ms } };
+}
+
+/** A stream that reports a finished reply from `model` with `fields`, with no deltas before it. */
+function finishedReply(model: Model<Api>, fields: Partial<AssistantMessage>): AssistantMessageEventStream {
+	const message: AssistantMessage = {
+		role: "assistant",
+		content: [],
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		usage: emptyUsage(),
+		stopReason: "stop",
+		timestamp: Date.now(),
+		...fields,
+	};
+	const stream = new AssistantMessageEventStream();
+	stream.push({ type: "start", partial: message });
+	stream.push({ type: "done", reason: message.stopReason === "length" ? "length" : "stop", message });
+	stream.end();
+	return stream;
+}
+
+/**
+ * A session whose first prompt fell back from sonnet to `fallback` (default haiku) on a 200ms cooldown.
+ * In the next prompt the fallback's first reply is `reply`, which may move the frozen clock with `advance`;
+ * every other reply is a plain answer.
+ */
+async function primedFallback(
+	h: RetryFallbackHarness,
+	reply: (run: FallbackRun, model: Model<Api>, advance: (ms: number) => void) => Reply,
+	setup: { fallback?: string; settings?: Readonly<Record<string, unknown>>; tools?: AgentTool[] } = {},
+): Promise<FallbackRun> {
+	const advance = frozenClock();
+	const fallback = setup.fallback ?? HAIKU;
+	const run: FallbackRun = h.fallback({
+		chains: [fallback],
+		settings: { ...COOLDOWN_REVERT, "retry.maxRetries": 1, ...setup.settings },
+		agent: { state: { tools: setup.tools ?? [] } },
+		respond: (model, { attempt }) => {
+			if (sel(model) === SONNET) return attempt === 0 ? RATE_LIMITED : { content: ["answer"] };
+			return attempt === 1 ? reply(run, model, advance) : { content: ["answer"] };
+		},
+	});
+	await turn(run.session, "Fall back inside the primary's cooldown");
+	expect(run.requested).toEqual([SONNET, fallback]);
+	expect(sel(run.session.model!)).toBe(fallback);
+	return run;
+}
+
+let windowedRegistry: ModelRegistry | undefined;
+/**
+ * Point the harness at a registry where sonnet and gpt-4o hold 1M tokens and gpt-4o-mini holds 4000
+ * (promoting to gpt-4o); returns a lookup for those overridden models.
+ */
+async function useWindowedRegistry(h: RetryFallbackHarness): Promise<(selector: string) => Model<Api>> {
+	if (!windowedRegistry) {
+		const configPath = path.join(h.tempDir.path(), "windowed-models.json");
+		const providers = {
+			anthropic: { modelOverrides: { "claude-sonnet-4-5": { contextWindow: 1_000_000 } } },
+			openai: {
+				modelOverrides: {
+					"gpt-4o-mini": { contextWindow: 4000, contextPromotionTarget: GPT4O },
+					"gpt-4o": { contextWindow: 1_000_000 },
+				},
+			},
+		};
+		await Bun.write(configPath, JSON.stringify({ providers }));
+		windowedRegistry = new ModelRegistry(h.authStorage, configPath);
+	}
+	const registry = windowedRegistry;
+	registry.clearSuppressedSelectors();
+	h.registry = registry;
+	return selector => {
+		const slash = selector.indexOf("/");
+		const model = registry.find(selector.slice(0, slash), selector.slice(slash + 1));
+		if (!model) throw new Error(`Expected override model ${selector}`);
+		return model;
+	};
 }
 
 /** A stream that ends with a finalized provider error, as a provider stream does. */
@@ -299,6 +564,7 @@ describe("AgentSession retry fallback", () => {
 	let sharedRegistry: ModelRegistry;
 	let modelRegistry: ModelRegistry;
 	let session: AgentSession | undefined;
+	const h = useRetryFallbackHarness();
 
 	// Restored in afterEach after any test that redirects the agent dir.
 	const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -461,6 +727,64 @@ describe("AgentSession retry fallback", () => {
 			},
 		]);
 	});
+
+	const SOFT_TOOL_ABORT =
+		"Soft tool requirement 'bash' was not satisfied after 3 retries; aborting to avoid an unbounded retry loop.";
+	it.each([
+		{
+			cause: "a failed request",
+			model: SONNET,
+			to: MINI,
+			failure: { errorMessage: "overloaded_error: provider returned error 503" },
+			trigger: "request-error",
+			notice: "Request failed: overloaded_error: provider returned error 503",
+		},
+		{
+			cause: "a turn the agent loop stopped",
+			model: SONNET,
+			to: MINI,
+			failure: { errorMessage: SOFT_TOOL_ABORT, errorFromAgentLoop: true },
+			trigger: "agent-loop",
+			notice: `Turn stopped: ${SOFT_TOOL_ABORT}`,
+		},
+		{
+			cause: "the Fast tier rejecting a request (Fireworks Fast → Standard)",
+			model: "fireworks/kimi-k3-fast",
+			to: "fireworks/kimi-k3",
+			failure: { errorMessage: "upstream connect error or disconnect/reset before headers" },
+			trigger: "request-error",
+			notice: "Request rejected by the Fast tier. Retrying on the Standard tier.",
+		},
+		{
+			cause: "the agent loop stopping a Fireworks Fast turn",
+			model: "fireworks/kimi-k3-fast",
+			to: "fireworks/kimi-k3",
+			failure: { errorMessage: SOFT_TOOL_ABORT, errorFromAgentLoop: true },
+			trigger: "agent-loop",
+			notice: `Turn stopped: ${SOFT_TOOL_ABORT} Retrying on the Standard tier.`,
+		},
+	])(
+		"records why $cause moved the session to a fallback on its model_change entry",
+		async ({ model, to, failure, trigger, notice }) => {
+			const { session, sessionManager, events } = h.fallback({
+				model,
+				chains: model === SONNET ? [MINI] : undefined,
+				respond: { [model]: errorStream(bundled(model), failure) },
+			});
+
+			await turn(session, "Recover on the fallback");
+
+			expect(sel(session.model!)).toBe(to);
+			expect(events("retry_fallback_applied").map(event => event.reason)).toEqual([notice]);
+			const fallbackChange = sessionManager
+				.getEntries()
+				.find(entry => entry.type === "model_change" && entry.resolvedModelIsFallback === true);
+			expect(fallbackChange).toMatchObject({
+				model: to,
+				fallback: { from: model, trigger, reason: failure.errorMessage },
+			});
+		},
+	);
 
 	it("walks the fallback chain when the primary provider has no credential, then restores it once one returns", async () => {
 		const primaryModel = getBundledModel("anthropic", "claude-sonnet-4-5");
@@ -2589,6 +2913,67 @@ describe("AgentSession retry fallback", () => {
 			provider: advisorPrimary.provider,
 			id: advisorPrimary.id,
 		});
+	});
+
+	it("returns an advisor to its primary at the next turn of a review once the cooldown ends", async () => {
+		// The first review recovers on the fallback. The second starts there, inside the cooldown,
+		// and its two reads end inside it and past it.
+		const { session, advisor, moves } = readLoopAdvisorRun(h, [
+			{ content: ["first review"] },
+			{ content: [waitCall(200, "read")] },
+			{ content: [waitCall(1_800, "read")] },
+		]);
+		const recovered = untilEvent(session, isFallbackSucceeded);
+
+		await turn(session, "Complete one primary turn");
+		await recovered;
+		await turn(session, "Complete another primary turn inside the advisor cooldown");
+		expect(await session.waitForAdvisorCatchup(5_000)).toBe(true);
+
+		expect(advisor.requested).toEqual([SONNET, FLASH, FLASH, FLASH, SONNET]);
+		expect(moves).toEqual([200, 1_800]);
+	});
+
+	it("finishes the advisor review that recovered on the fallback there, past the cooldown", async () => {
+		const { session, advisor, events } = readLoopAdvisorRun(h, [
+			{ content: [waitCall(2_000, "read")] },
+			{ content: ["first review"] },
+		]);
+
+		await turn(session, "Complete one primary turn");
+		expect(await session.waitForAdvisorCatchup(5_000, { waitThroughRecovery: true })).toBe(true);
+
+		// The recovering review stays on the fallback until it succeeds, so that success is reported.
+		expect(advisor.requested).toEqual([SONNET, FLASH, FLASH]);
+		expect(events("retry_fallback_succeeded")).toEqual([
+			{ type: "retry_fallback_succeeded", model: `${FLASH}:high`, role: "advisor" },
+		]);
+	});
+
+	it("keeps an advisor's pause_turn re-sample on its fallback in a later review", async () => {
+		const advance = frozenClock();
+		vi.spyOn(h.authStorage.limits, "markReached").mockResolvedValue({ switched: false });
+		const { session, advisor, events } = advisorRun(h, {
+			chains: { advisor: [HAIKU] },
+			roles: { advisor: SONNET },
+			respond: (model, { attempt }) => {
+				if (sel(model) === SONNET && attempt === 0) return { throw: ADVISOR_QUOTA_1S };
+				if (sel(model) === HAIKU && attempt === 1) {
+					advance(2_000);
+					return { content: ["Still reviewing"], stopDetails: { type: "pause_turn" } };
+				}
+				return { content: ["Review done"] };
+			},
+		});
+
+		await turn(session, "First review recovers on the fallback");
+		expect(await session.waitForAdvisorCatchup(5_000, { waitThroughRecovery: true })).toBe(true);
+		expect(advisor.requested).toEqual([SONNET, HAIKU]);
+		expect(events("retry_fallback_succeeded")).toHaveLength(1);
+		await turn(session, "Second review starts inside the cooldown and pauses past it");
+		expect(await session.waitForAdvisorCatchup(5_000, { waitThroughRecovery: true })).toBe(true);
+
+		expect(advisor.requested).toEqual([SONNET, HAIKU, HAIKU, HAIKU]);
 	});
 
 	it.each(["enabled", "remote-disabled", "model-disabled"])(
@@ -5107,6 +5492,75 @@ describe("AgentSession retry fallback", () => {
 			return { requests, answer: getLastAssistantMessage(activeSession) };
 		}
 
+		it("recovers a repeatedly refused thinking-only turn with one lower-effort call, preserving results and restoring effort", async () => {
+			const model = bundled("anthropic/claude-opus-5-5");
+			const schema = type({});
+			const executed: string[] = [];
+			const tool: AgentTool<typeof schema> = {
+				name: "measure",
+				label: "Measure",
+				description: "Measure the current state",
+				parameters: schema,
+				async execute(id) {
+					executed.push(id);
+					return { content: [{ type: "text", text: `measured ${id}` }], details: {} };
+				},
+			};
+			const run = h.fallback({
+				model,
+				chains: [],
+				settings: { "retry.maxRetries": 3 },
+				session: { thinkingLevel: Effort.Medium },
+				agent: { state: { tools: [tool], thinkingLevel: Effort.Medium } },
+				respond: (_, { attempt }) => {
+					if (attempt === 1 || attempt === 2) return reasoningRefusal(undefined);
+					if (attempt === 0 || attempt === 3)
+						return { content: [{ type: "toolCall", id: `m${attempt}`, name: "measure", arguments: {} }] };
+					return { content: ["Finished"] };
+				},
+			});
+			const send = run.agent.streamFn;
+			const efforts: (Effort | undefined)[] = [];
+			run.agent.streamFn = (target, context, opts) => {
+				efforts.push(opts?.reasoning);
+				return send(target, context, opts);
+			};
+			await turn(run.session, "Measure the state");
+			expect(efforts).toEqual([
+				Effort.Medium,
+				Effort.Medium,
+				Effort.Medium,
+				model.thinking!.efforts[0],
+				Effort.Medium,
+			]);
+			expect(executed).toEqual(["m0", "m3"]);
+			expect(run.contexts[3].messages.find(m => m.role === "toolResult")).toMatchObject({
+				toolCallId: "m0",
+				content: [{ type: "text", text: "measured m0" }],
+			});
+			expect(lastAssistant(run.session).content).toEqual([{ type: "text", text: "Finished" }]);
+		});
+
+		it.each([
+			{ effort: Effort.Medium, attempts: 3 },
+			{ effort: Effort.Low, attempts: 2 },
+		])(
+			"stops a repeated refusal at $effort without looping or retrying an equivalent wire effort",
+			async ({ effort, attempts }) => {
+				const run = h.fallback({
+					model: "anthropic/claude-opus-5-5",
+					chains: [],
+					settings: { "retry.maxRetries": 5 },
+					session: { thinkingLevel: effort },
+					agent: { state: { thinkingLevel: effort } },
+					respond: () => reasoningRefusal(undefined),
+				});
+				await turn(run.session);
+				expect(run.requested).toHaveLength(attempts);
+				expect(run.events("auto_retry_end").at(-1)?.success).toBe(false);
+			},
+		);
+
 		it("retries once on the same model without the reasoning, before the fallback chain, and keeps it out", async () => {
 			const { requests, answer } = await promptThroughRefusals([reasoningRefusal(2)], 2);
 
@@ -5137,6 +5591,36 @@ describe("AgentSession retry fallback", () => {
 				"openai/gpt-4o-mini omit=false",
 			]);
 			expect(answer.content).toEqual([{ type: "text", text: "GPT answer" }]);
+		});
+
+		it("keeps the reasoning out after a restart of a session that recorded the refusal", async () => {
+			const dir = path.join(h.tempDir.path(), "omit-restart");
+			const omits: string[] = [];
+			const first: FallbackRun = h.fallback({
+				chains: [MINI],
+				settings: { "retry.maxRetries": 1 },
+				respond: (model, { attempt }) => {
+					omits.push(`${sel(model)} omit=${first.session.omitsDemotedReasoning(model)}`);
+					return attempt === 0 ? reasoningRefusal(2) : { content: ["Claude answer"] };
+				},
+				session: { sessionManager: SessionManager.create(dir, dir) },
+			});
+			await turn(first.session, "Prompt before restart");
+			await first.sessionManager.flush();
+
+			// A new process: fresh recovery state over the same transcript.
+			const resumed = await SessionManager.open(first.sessionManager.getSessionFile()!, dir);
+			const second: FallbackRun = h.fallback({
+				chains: [MINI],
+				respond: model => {
+					omits.push(`${sel(model)} omit=${second.session.omitsDemotedReasoning(model)}`);
+					return { content: ["Claude answer"] };
+				},
+				session: { sessionManager: resumed },
+			});
+			await turn(second.session, "Prompt after restart");
+
+			expect(omits).toEqual([`${SONNET} omit=false`, `${SONNET} omit=true`, `${SONNET} omit=true`]);
 		});
 	});
 
@@ -7327,6 +7811,49 @@ describe("AgentSession retry fallback", () => {
 		// The 4000-window primary is only ever hit by the initial rate-limited
 		// request — never by an over-window continuation after the revert.
 		expect(requestedModels.filter(id => id === `${primaryModel.provider}/${primaryModel.id}`)).toHaveLength(1);
+	});
+
+	it.each([
+		{ name: "returns to the primary at the first turn after its cooldown ends", failure: RATE_LIMITED, back: true },
+		{ name: "keeps a pinned fallback", failure: cyberRefusal("Classifier declined this turn."), back: false },
+	])("in one tool loop on a fallback, with no new prompt, $name", async ({ failure, back }) => {
+		const advance = frozenClock();
+		const { tool, moves } = clockTool(advance);
+		const { session, requested, contexts, events } = h.fallback({
+			chains: [MINI],
+			settings: { ...COOLDOWN_REVERT, "retry.maxRetries": 1 },
+			agent: { state: { tools: [tool] } },
+			// The primary cools for 200ms: the first wait ends inside the cooldown, the second past it.
+			respond: { [SONNET]: [failure], [MINI]: [{ content: [waitCall(100)] }, { content: [waitCall(140)] }] },
+		});
+
+		await turn(session, "Work through the tool loop");
+
+		expect(requested).toEqual([SONNET, MINI, MINI, back ? SONNET : MINI]);
+		expect(moves).toEqual([100, 140]);
+		// The returned request carries both of the fallback's tool results.
+		expect(contexts.at(-1)!.messages.filter(message => message.role === "toolResult")).toHaveLength(2);
+		expect(events("retry_fallback_applied")).toHaveLength(1);
+	});
+
+	it("promotes a tool loop's return to a primary whose window the history outgrew to the large-window model", async () => {
+		const windowed = await useWindowedRegistry(h);
+		const advance = frozenClock();
+		const { tool } = clockTool(advance);
+		const { session, requested } = h.fallback({
+			model: windowed(MINI),
+			chains: [GPT4O],
+			settings: { ...COMPACTING, ...COOLDOWN_REVERT },
+			agent: { state: { tools: [tool] } },
+			respond: { [MINI]: [RATE_LIMITED], [GPT4O]: [{ content: [BIG_TEXT, waitCall(240)] }] },
+		});
+
+		await turn(session, "Grow the context past the primary window, then wait out its cooldown");
+
+		// The return reaches the 4000-window primary, so mid-run maintenance promotes it to the large
+		// window: the next request goes to gpt-4o as a promotion, not as the fallback, and none to the primary.
+		expect(requested).toEqual([MINI, GPT4O, GPT4O]);
+		expect(session.servingModel).toMatchObject({ selector: GPT4O, isFallback: false });
 	});
 
 	it.each([
@@ -9541,6 +10068,28 @@ describe("AgentSession retry fallback", () => {
 			isFallback: true,
 			contextWindow: fallbackModel.contextWindow,
 		});
+	});
+
+	it("reports the fallback selector once the target serves a turn and carries it across a fork", async () => {
+		const dir = path.join(h.tempDir.path(), "fork");
+		const { session, sessionManager } = h.fallback({
+			chains: [MINI],
+			respond: { [SONNET]: [{ throw: "rate limit exceeded retry-after-ms=60000" }] },
+			session: { sessionManager: SessionManager.create(dir, dir) },
+		});
+		// Observers poll this per streaming event and render; before anything served it is computed,
+		// so a fresh allocation per call would show up here.
+		expect(session.servingModel).toBe(session.servingModel);
+
+		await turn(session, "Fail over to a working fallback");
+		expect(sel(session.model!)).toBe(MINI);
+		expect(session.servingModel).toEqual(servedBy(MINI, true));
+
+		const sessionIdBeforeFork = sessionManager.getSessionId();
+		expect(await session.fork()).toBe(true);
+		expect(sessionManager.getSessionId()).not.toBe(sessionIdBeforeFork);
+		// A fork keeps running the same session, so the fallback's work is still this session's.
+		expect(session.servingModel).toEqual(servedBy(MINI, true));
 	});
 
 	it("carries attribution across a fork, which continues the conversation under a new id", async () => {

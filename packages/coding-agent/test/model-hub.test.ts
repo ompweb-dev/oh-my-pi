@@ -828,6 +828,29 @@ describe("ModelHub", () => {
 			expect(thinking).toContain("xhigh");
 			expect(thinking).not.toContain("max");
 		});
+		// After assigning the first chip, the thinking strip follows the model's real ladder: no invented
+		// max tier, a reasoner without an effort dial still gets the always-on levels, and a model with
+		// no reasoning surface (STT: first chip dictation) completes without a strip (#13111).
+		test.each([
+			[getBundledModel("openai", "gpt-5.5"), ["inherit", "xhigh"], ["max"]],
+			[getBundledModel("openai", "gpt-5.6"), ["xhigh", "max"], ["persistent"]],
+			[getBundledModel("openai-codex", "gpt-6.3-astra"), ["max", "persistent"], ["ultra"]],
+			[getBundledModel("xai", "grok-code-fast-1"), ["inherit", "off", "auto"], ["high"]],
+			[makeModel("local", "fluid-speech-pro", 128_000, undefined, "stt"), [], ["inherit", "auto"]],
+		])("thinking strip for %# follows the model's ladder", (model, shown, hidden) => {
+			if (!model) throw new Error("Expected bundled model for thinking-strip ladder case");
+			const { hub, onAssign } = createHub({ models: [model], scoped: true });
+			hub.handleInput("\n");
+			hub.handleInput("\n");
+			hub.handleInput("\n");
+			expect(onAssign).toHaveBeenCalledTimes(1);
+			expect(onAssign.mock.calls[0]?.[0]).toBe(model);
+			expect(onAssign.mock.calls[0]?.[2]).toBe(ThinkingLevel.Inherit);
+			const strip = footerLine(hub.render(220));
+			for (const text of shown) expect(strip).toContain(text);
+			for (const text of hidden) expect(strip).not.toContain(text);
+		});
+
 		test("a model with no reasoning surface is assigned without a thinking strip", () => {
 			// inherit/off/auto are all no-ops for an STT/TTS/image model, so the
 			// assignment completes instead of parking on a dead strip (#13111).

@@ -59,6 +59,9 @@ import { createSessionDefaults } from "../helpers/session-defaults";
 import { cfgRetryModelFallback } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { cfgTaskAgentModelOverrides, cfgTaskEnableEffort } from "@oh-my-pi/pi-coding-agent/task/settings";
 
+type Request = Partial<StructuredSubagentRequest>;
+type Config = Record<string, unknown>;
+
 const AGENT: AgentDefinition = {
 	name: "worker",
 	description: "Test worker",
@@ -67,26 +70,30 @@ const AGENT: AgentDefinition = {
 	tools: ["read", "write", "ast_grep"],
 	output: { type: "object", properties: { agent: { type: "boolean" } } },
 };
+const GPT = "openai/gpt-4o";
 
-function session(
-	options: {
-		cwd?: string;
-		settings?: Settings;
-		planMode?: boolean;
-		outputSchema?: unknown;
-		maxDepth?: number;
-		isolationEnabled?: boolean;
-		isolationApply?: boolean;
-		modelRoles?: Record<string, string>;
-		agentServiceTierOverrides?: Record<string, string>;
-		agentCompactionThresholdOverrides?: Record<string, AgentCompactionThresholdOverride>;
-		sessionAgents?: readonly AgentDefinition[];
-	} = {},
-): ToolSession {
+interface SessionOptions {
+	cwd?: string;
+	settings?: Settings;
+	config?: Config;
+	planMode?: boolean;
+	outputSchema?: unknown;
+	outputSchemaMode?: "strict";
+	maxDepth?: number;
+	isolationEnabled?: boolean;
+	isolationApply?: boolean;
+	modelRoles?: Record<string, string>;
+	agentServiceTierOverrides?: Record<string, string>;
+	agentCompactionThresholdOverrides?: Record<string, AgentCompactionThresholdOverride>;
+	sessionAgents?: readonly AgentDefinition[];
+}
+
+function session(options: SessionOptions = {}): ToolSession {
 	return {
 		cwd: options.cwd ?? "/tmp",
 		hasUI: false,
 		outputSchema: options.outputSchema,
+		outputSchemaMode: options.outputSchemaMode,
 		settings:
 			options.settings ??
 			Settings.isolated({
@@ -94,6 +101,7 @@ function session(
 				"task.isolation.enabled": options.isolationEnabled ?? false,
 				"isolation.backend": "rcopy",
 				"task.enableLsp": true,
+				...options.config,
 				...(options.modelRoles ? { modelRoles: options.modelRoles } : {}),
 				...(options.isolationApply !== undefined ? { "task.isolation.apply": options.isolationApply } : {}),
 				...(options.agentServiceTierOverrides
@@ -141,26 +149,127 @@ function mockDiscovery(agent: AgentDefinition = AGENT): void {
 	vi.spyOn(discoveryModule, "discoverAgents").mockResolvedValue({ agents: [agent], projectAgentsDir: null });
 }
 
+const isolated = (config: Config = {}): Request => ({
+	session: session({ config: { "task.isolation.enabled": true, ...config } }),
+	isolation: { requested: true },
+});
+
 afterEach(() => {
 	vi.restoreAllMocks();
 	resetRegisteredArtifactDirsForTests();
 });
 
-describe("structured subagent primitive", () => {
-	it("resolves user-tagged model agents for task and eval but rejects untagged names", async () => {
-		mockDiscovery();
-		const taggedSession = session();
-		taggedSession.getSessionAgents = () => [{ ...AGENT, name: "m1", model: ["a/x"] }];
-		for (const invocationKind of ["task", "eval"] satisfies StructuredSubagentRequest["invocationKind"][]) {
-			const policy = await resolveEffectiveSubagentPolicy(
-				request({ session: taggedSession, agent: "m1", invocationKind }),
-			);
-			expect(policy.agent.name).toBe("m1");
-			expect(policy.modelOverride).toEqual(["a/x"]);
-		}
-		await expect(resolveEffectiveSubagentPolicy(request({ session: taggedSession, agent: "m9" }))).rejects.toThrow(
+describe("structured subagent policy", () => {
+	interface PolicyCase {
+		agent?: Partial<AgentDefinition>;
+		session?: SessionOptions;
+		call?: Request;
+	}
+	const resolvePolicy = ({ agent, session: options, call }: PolicyCase) => {
+		mockDiscovery({ ...AGENT, ...agent });
+		return resolveEffectiveSubagentPolicy(request({ session: session(options), ...call }));
+	};
+	const tagged = { sessionAgents: [{ ...AGENT, name: "m1", model: ["a/x"] }] };
+	const AX = { agent: { name: "m1" }, modelOverride: ["a/x"] };
+	const BY = { name: "m1", model: ["b/y"] };
+	const config = (settings: Config): PolicyCase => ({ session: { config: settings } });
+	const tier = (overrides: Config) => config({ "task.agentServiceTierOverrides": overrides });
+	const threshold = (overrides: Config) => config({ "task.agentCompactionThresholdOverrides": overrides });
+	const retention = (overrides: Config) => config({ "task.agentCacheRetentionOverrides": overrides });
+	const ROLES = { request: GPT, override: GPT, definition: GPT };
+	/** The agent selects `model` (default `@definition`); every role alias resolves to GPT. */
+	const roles = (call: Request, settings: Config = {}, model = "@definition"): PolicyCase => ({
+		agent: { model: [model] },
+		session: { config: { modelRoles: ROLES, ...settings } },
+		call,
+	});
+	const override = (worker: string) => ({ "task.agentModelOverrides": { worker } });
+	const EMPTY_ALIAS = { ...override("@empty"), modelRoles: { ...ROLES, empty: "" } };
+	const DEFINITION = { modelRole: "definition", modelOverride: [GPT] };
+	const NO_APPLY = { "task.isolation.apply": false };
+	const effortAgents = [
+		{ ...AGENT, name: "m1", model: ["mock/x:high"], thinkingLevel: Effort.High },
+		{ ...AGENT, name: "m2", model: ["mock/x"], thinkingLevel: Effort.Medium },
+	];
+	const effort = (agent: string): PolicyCase => ({
+		session: { sessionAgents: effortAgents },
+		call: { agent, effort: "hi" },
+	});
+	const inherited = { outputSchema: { session: true } };
+	const callerSchema = { type: "object", properties: { caller: { type: "string" } } };
+	const strictCaller = { outputSchema: callerSchema, schemaMode: "strict" } as const;
+	const PERCENT_80 = { thresholdPercent: 80, thresholdTokens: -1 };
+	const PERMISSIVE_AGENT = { source: "agent", mode: "permissive" };
+
+	it.each<[string, PolicyCase, object]>([
+		["a tagged agent (task)", { session: tagged, call: { agent: "m1" } }, AX],
+		["a tagged agent (eval)", { session: tagged, call: { agent: "m1", invocationKind: "eval" } }, AX],
+		["discovered over tagged", { agent: BY, session: tagged, call: { agent: "m1" } }, { modelOverride: ["b/y"] }],
+		["an exact service tier", tier({ worker: "priority" }), { serviceTierOverride: "priority" }],
+		["no tier for another case", tier({ Worker: "priority" }), { serviceTierOverride: undefined }],
+		["an exact threshold", threshold({ worker: "80%", task: 90000 }), { compactionThresholdOverride: PERCENT_80 }],
+		["no threshold for another case", threshold({ Worker: "80%" }), { compactionThresholdOverride: undefined }],
+		["no threshold from the task key", threshold({ task: 90000 }), { compactionThresholdOverride: undefined }],
+		["an exact cache retention", retention({ worker: "short", task: "none" }), { cacheRetentionOverride: "short" }],
+		["no cache retention for another case", retention({ Worker: "short" }), { cacheRetentionOverride: undefined }],
+		["role: request alias first", roles({ model: "@request" }, override("@override")), { modelRole: "request" }],
+		["role: override alias next", roles({}, override("@override")), { modelRole: "override" }],
+		["no role: concrete override", roles({}, override(GPT)), { modelRole: undefined }],
+		["no role: explicit selector", roles({ model: GPT }), { modelRole: undefined }],
+		["role: definition alias", roles({}), DEFINITION],
+		["role: definition past an empty selector", roles({ model: "" }), DEFINITION],
+		["role: definition past an empty override", roles({}, override("")), DEFINITION],
+		["role: definition past an empty alias", roles({}, EMPTY_ALIAS), DEFINITION],
+		["role: suffixed alias", roles({}, {}, "@definition:high"), { modelRole: "definition" }],
+		["auto-apply (task)", { call: isolated() }, { applyChanges: true }],
+		["capture when apply is off", { call: isolated(NO_APPLY) }, { applyChanges: false }],
+		["auto-apply (eval)", { call: { ...isolated(NO_APPLY), invocationKind: "eval" } }, { applyChanges: true }],
+		["no effort hint for a level-tagged agent", effort("m1"), { effort: undefined }],
+		["the effort hint for others", effort("m2"), { effort: "hi" }],
+		[
+			"read-only tools without LSP or IRC in plan mode",
+			{ session: { planMode: true }, call: { enableLsp: true, enableIrc: true } },
+			{
+				effectiveAgent: { tools: ["read", "grep", "glob", "web_search", "ast_grep"], spawns: undefined },
+				enableLsp: false,
+				enableIrc: false,
+			},
+		],
+		[
+			"the caller schema first",
+			{ session: inherited, call: strictCaller },
+			{ schema: { schema: callerSchema, source: "caller", mode: "strict", outputSchemaOverridesAgent: true } },
+		],
+		["the agent schema next", { session: inherited }, { schema: { source: "agent", schema: AGENT.output } }],
+		[
+			"the inherited session schema and mode last",
+			{ agent: { output: undefined }, session: { ...inherited, outputSchemaMode: "strict" } },
+			{ schema: { source: "session", mode: "strict", outputSchemaOverridesAgent: false } },
+		],
+		["an invalid agent schema permissively", { agent: { output: false } }, { schema: PERMISSIVE_AGENT }],
+		["no result contract when the caller opts out", { call: { structured: false } }, { structured: false }],
+		[
+			"the agent's own contract when it opts in past the caller",
+			{ agent: { structured: true }, call: { structured: false } },
+			{ structured: true, schema: { source: "agent", schema: AGENT.output } },
+		],
+	])("resolves %s", async (_name, policyCase, expected) => {
+		expect(await resolvePolicy(policyCase)).toMatchObject(expected);
+	});
+
+	it.each<[string, PolicyCase, string]>([
+		[
+			"an untagged pseudonym",
+			{ session: tagged, call: { agent: "m9" } },
 			'Unknown agent "m9". Available: worker, m1',
-		);
+		],
+		[
+			"an invalid schema under inherited strict mode",
+			{ agent: { output: undefined }, session: { outputSchema: false, outputSchemaMode: "strict" } },
+			"Invalid strict effective output schema: boolean false schema rejects all outputs",
+		],
+	])("rejects %s", async (_name, policyCase, message) => {
+		await expect(resolvePolicy(policyCase)).rejects.toThrow(message);
 	});
 
 	it("keeps discovered agents authoritative on pseudonym collisions", async () => {
@@ -1747,6 +1856,7 @@ describe("session upstream routing inheritance", () => {
 				tasks: [{ name: "Worker", solutionSpace: "single", steps: ["do work"] }],
 			});
 			expect(result.isError).toBeFalsy();
+			await parentSession.asyncJobManager?.waitForAll();
 			expect(runSpy).toHaveBeenCalledTimes(1);
 			const spawnOptions = runSpy.mock.calls[0]?.[0];
 			expect(spawnOptions?.modelOverride).toEqual(["openrouter/z-ai/glm-4.7@cerebras"]);
