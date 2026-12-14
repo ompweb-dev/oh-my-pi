@@ -94,9 +94,11 @@ runs:
              echo "Trying $model for $NAME"
              notes="$RUNNER_TEMP/notes/$NAME.${model#opencode/}.log"
              if timeout 60m "$dir/opencode" --standalone run --archived --auto --model "$model" \
-               --file "$PROMPT_FILE" -- 'Follow the instructions in the attached sync prompt.' 2>&1 | tee "$notes"; then
+               --file "$PROMPT_FILE" -- 'Follow the instructions in the attached sync prompt.' > "$notes" 2>&1; then
+               tail -n 30 "$notes"
                exit 0
              fi
+             tail -n 30 "$notes"
            done
            exit 1
       - shell: bash

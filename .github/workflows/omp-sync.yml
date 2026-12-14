@@ -26,6 +26,11 @@ on:
             required: false
             type: string
             default: ""
+         resume_run:
+            description: Previous sync run ID with a sync-checkpoint artifact (same tag and oml base)
+            required: false
+            type: string
+            default: ""
 
 run-name: omp sync ${{ inputs.tag || 'latest' }}
 concurrency:
@@ -45,6 +50,7 @@ jobs:
       environment: fork-build
       timeout-minutes: 300
       permissions:
+         actions: read
          contents: read
          issues: read
       outputs:
@@ -92,6 +98,23 @@ jobs:
               fi
               echo "status=merge" >> "$GITHUB_OUTPUT"
               git rev-parse HEAD > "$RUNNER_TEMP/base"
+         - name: Restore the verification checkpoint
+           if: steps.tag.outputs.status == 'merge' && inputs.resume_run != ''
+           env:
+              RESUME_RUN: ${{ inputs.resume_run }}
+           run: |
+              set -euo pipefail
+              [[ "$RESUME_RUN" =~ ^[1-9][0-9]*$ ]]
+              gh api "repos/$FORK/actions/runs/$RESUME_RUN" \
+                --jq 'select(.head_branch == "oml" and .path == ".github/workflows/omp-sync.yml") | .id' | grep -Fx "$RESUME_RUN"
+              dir="$RUNNER_TEMP/resume"
+              gh run download "$RESUME_RUN" -R "$FORK" -n sync-checkpoint -D "$dir"
+              base="$(cat "$RUNNER_TEMP/base")"
+              jq -e --arg base "$base" --arg tag "$TAG" '.base == $base and .tag == $tag' "$dir/checkpoint.json"
+              git fetch -q "$dir/checkpoint.bundle" HEAD:refs/heads/sync-checkpoint
+              [ "$(git rev-parse sync-checkpoint)" = "$(jq -r .sha "$dir/checkpoint.json")" ]
+              git merge-base --is-ancestor "$TAG" sync-checkpoint
+              git merge --ff-only sync-checkpoint
          - uses: ./.github/actions/bun-install
            if: steps.tag.outputs.status == 'merge'
          # Bazel disk cache of omp.yml's build job (restored only; omp.yml saves it).
@@ -119,7 +142,7 @@ jobs:
               status="$(sed -n 's/^status=//p' <<< "$out")"
               echo "status=$status" >> "$GITHUB_OUTPUT"
               case "$status" in
-                clean) ;;
+                clean | ancestor) ;;
                 conflict) jq . "$RUNNER_TEMP/failure.json" | tee "$RUNNER_TEMP/conflict.md" ;;
                 *) exit 1 ;;
               esac
@@ -141,6 +164,26 @@ jobs:
            if: steps.tag.outputs.status == 'merge'
            continue-on-error: true
            run: .github/scripts/sync-verify.sh
+         - name: Save the merge before attempting repairs
+           if: steps.gate.outcome == 'failure'
+           run: |
+              set -euo pipefail
+              base="$(cat "$RUNNER_TEMP/base")"
+              git merge-base --is-ancestor "$TAG" HEAD
+              git bundle create "$RUNNER_TEMP/checkpoint.bundle" HEAD "^$base"
+              jq -n --arg sha "$(git rev-parse HEAD)" --arg base "$base" --arg tag "$TAG" \
+                '{sha:$sha, base:$base, tag:$tag}' > "$RUNNER_TEMP/checkpoint.json"
+         - name: Upload the verification checkpoint
+           if: steps.gate.outcome == 'failure'
+           uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+           with:
+              name: sync-checkpoint
+              path: |
+                 ${{ runner.temp }}/checkpoint.bundle
+                 ${{ runner.temp }}/checkpoint.json
+                 ${{ runner.temp }}/verify.log
+              retention-days: 30
+              overwrite: true
          - name: Context for the fix round
            if: steps.gate.outcome == 'failure'
            run: |
