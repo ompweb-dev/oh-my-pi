@@ -218,7 +218,6 @@ import { createExtensionModelQuery } from "../extensibility/extensions/model-api
 import { resolveStopContinuationText } from "../extensibility/extensions/stop-continuation";
 import type { CompactOptions, ContextUsage } from "../extensibility/extensions/types";
 import type { CustomCommandContext } from "../extensibility/custom-commands/types";
-import { SkillDescriptionStore } from "../extensibility/skill-descriptions";
 import { SkillDiagnosticController } from "../extensibility/skill-diagnostic-controller";
 import { createNoOpUIContext } from "../extensibility/extensions/noop-ui-context";
 import { renderSkillDescriptions } from "../extensibility/skill-descriptions";
@@ -1656,7 +1655,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#getEvalPreludes: (() => readonly EvalPreludeDefinition[]) | undefined;
 	#reconcileBrowserMcpFilter: AgentSessionConfig["reconcileBrowserMcpFilter"];
 	#setMcpServerInstructionsSource: AgentSessionConfig["setMcpServerInstructionsSource"];
-	#skillDescriptions: SkillDescriptionStore;
 	#skillDiagnosticController: SkillDiagnosticController | undefined;
 	#mcpNamespaces: MCPEvalNamespaceCatalog | undefined;
 	#promptSkillsSource: readonly Skill[] | undefined;
