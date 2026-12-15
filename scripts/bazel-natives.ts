@@ -60,6 +60,30 @@ export const ADDON_OUTPUTS: Record<string, string> = {
 	"win32-arm64": "pi_natives.win32-arm64.node",
 };
 
+/**
+ * Legacy x64 variant names → the plain target that replaced them. Upstream
+ * dropped the baseline/modern split (the plain x64 addon is the x86-64-v2
+ * baseline), but the fork's CI matrix in .github/workflows/omp.yml still
+ * passes the old names and that file cannot be updated without workflow
+ * permission. Aliasing here lets those jobs build the plain addon instead
+ * of failing with "Unknown native target"; linux-x64-baseline and
+ * linux-x64-modern then upload the same pi_natives.linux-x64.node under
+ * two artifact names, and downstream merge-multiple downloads overwrite
+ * it with itself. Remove once the matrix lists the plain names.
+ */
+export const TARGET_ALIASES: Record<string, string> = {
+	"linux-x64-baseline": "linux-x64",
+	"linux-x64-modern": "linux-x64",
+	"win32-x64-baseline": "win32-x64",
+	"darwin-x64-baseline": "darwin-x64",
+};
+
+/** Resolve a requested name: `host` pseudo-target and legacy aliases. */
+function resolveName(name: string, host: HostInfo): string {
+	const resolved = name === "host" ? hostTargetName(host) : name;
+	return TARGET_ALIASES[resolved] ?? resolved;
+}
+
 /** Aggregate filegroups → their member addon targets (mirrors BUILD.bazel). */
 export const AGGREGATE_TARGETS: Record<string, string[]> = {
 	all: [
@@ -106,9 +130,9 @@ export function hostTargetName(host: HostInfo): string {
 export function resolveTargetLabels(names: string[], host: HostInfo): string[] {
 	const labels: string[] = [];
 	for (const name of names) {
-		const resolved = name === "host" ? hostTargetName(host) : name;
+		const resolved = resolveName(name, host);
 		if (!(resolved in AGGREGATE_TARGETS) && !(resolved in ADDON_OUTPUTS)) {
-			const known = [...Object.keys(ADDON_OUTPUTS), ...Object.keys(AGGREGATE_TARGETS), "host"].join(", ");
+			const known = [...Object.keys(ADDON_OUTPUTS), ...Object.keys(TARGET_ALIASES), ...Object.keys(AGGREGATE_TARGETS), "host"].join(", ");
 			throw new Error(`Unknown native target "${name}". Known targets: ${known}`);
 		}
 		const label = `//:natives-${resolved}`;
@@ -121,7 +145,7 @@ export function resolveTargetLabels(names: string[], host: HostInfo): string[] {
 export function resolveTargetMembers(names: string[], host: HostInfo): string[] {
 	const members: string[] = [];
 	for (const name of names) {
-		const resolved = name === "host" ? hostTargetName(host) : name;
+		const resolved = resolveName(name, host);
 		for (const member of AGGREGATE_TARGETS[resolved] ?? [resolved]) {
 			if (!(member in ADDON_OUTPUTS)) throw new Error(`Unknown native target "${name}"`);
 			if (!members.includes(member)) members.push(member);
