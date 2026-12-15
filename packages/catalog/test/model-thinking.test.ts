@@ -554,7 +554,7 @@ describe("Claude Haiku 5.5 discovery", () => {
 
 describe("vendor default effort rules", () => {
 	const vendorDefault = (provider: Provider, id: string, api: Api = "anthropic-messages") =>
-		createModel({ id, api, provider }).vendorDefaultEffort;
+		mk(id, api, provider).vendorDefaultEffort;
 
 	it("pins documented per-revision defaults, including the Opus 5.5 step down", () => {
 		expect(vendorDefault("anthropic", "claude-opus-5")).toBe(Effort.High);
