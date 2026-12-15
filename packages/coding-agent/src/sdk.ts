@@ -1337,66 +1337,6 @@ type CliExtensionProviderOptions = ExtensionDiscoveryOptions & {
 };
 
 /**
- * Path-only counterpart of {@link loadSessionExtensions}: the FS-heavy scan
- * without the per-session module load. Subagents reuse the parent's path list
- * (cached on {@link ToolSession.extensionPaths}) and rebuild Extension
- * instances themselves so each session's `ExtensionAPI` (cwd, eventBus,
- * runtime) is its own.
- */
-export async function discoverSessionExtensionPaths(
-	options: ExtensionDiscoveryOptions,
-	cwd: string,
-	settings: Settings,
-): Promise<string[]> {
-	const roots = options.extensionRoots?.();
-	const explicit = roots?.explicit ?? options.additionalExtensionPaths ?? [];
-	const explicitOnly = roots ? roots.mode === "explicit-only" : options.disableExtensionDiscovery;
-	const configuredPaths = explicitOnly
-		? [...explicit]
-		: [...explicit, ...(roots?.configured ?? cfgExtensions.get(settings))];
-	const disabledExtensionIds = explicitOnly ? undefined : cfgDisabledExtensions.get(settings);
-	return discoverExtensionPaths(configuredPaths, cwd, disabledExtensionIds, {
-		ambient: !explicitOnly,
-		includeAmbientHooks: options.includeAmbientHooks,
-		resourceExclusions: roots?.resourceExclusions ?? cfgUserResourceExclusions.get(settings),
-	});
-}
-
-/**
- * Load the discovered/configured extensions for a session — everything {@link
- * createAgentSession} would load except the inline factory extensions it appends
- * itself. Extracted so the CLI can resolve extension-registered flags (and thus
- * classify `@file` arguments extension-aware) *before* a session — and its
- * terminal breadcrumb — is created, then hand the result back through
- * {@link CreateAgentSessionOptions.preloadedExtensions} so the work is not
- * repeated. Keep this the single source of the discovery branch logic.
- *
- * With `deferStartupSafe`, sources whose recorded startup verdict proves they
- * register nothing needed before the first frame are left unloaded and
- * returned as `deferredPaths` for {@link CreateAgentSessionOptions.deferredExtensionPaths}.
- */
-export async function loadSessionExtensions(
-	options: ExtensionDiscoveryOptions,
-	cwd: string,
-	settings: Settings,
-	eventBus: EventBus,
-	loadOptions: { deferStartupSafe?: boolean } = {},
-): Promise<LoadExtensionsResult & { deferredPaths: string[] }> {
-	const paths = await discoverSessionExtensionPaths(options, cwd, settings);
-	const storage = settings.getStorage();
-	const { eager, deferred } =
-		loadOptions.deferStartupSafe && storage
-			? await partitionStartupExtensions(storage, paths, cwd)
-			: { eager: paths, deferred: [] };
-	const result = await logger.time("loadExtensions", loadExtensions, eager, cwd, eventBus);
-	if (storage) await recordStartupVerdicts(storage, result.extensions);
-	for (const { path, error } of result.errors) {
-		logger.error("Failed to load extension", { path, error });
-	}
-	return { ...result, deferredPaths: deferred };
-}
-
-/**
  * Load discovered/configured extensions and register their providers into
  * `modelRegistry`, then discover the dynamic provider catalogs. One-shot CLIs
  * (`omp bench`, dry-balance) build a bare {@link ModelRegistry} that only knows

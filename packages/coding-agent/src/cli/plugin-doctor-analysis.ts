@@ -17,7 +17,7 @@ import * as path from "node:path";
 import * as readline from "node:readline/promises";
 import { getAgentDir, getProjectDir, pathIsWithin } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
-import { sanitizeDisplaySingleLine } from "@oh-my-pi/pi-tui/overlays/extensions/display-text";
+import { sanitizeDisplaySingleLine } from "../extensibility/inventory/display-text";
 import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
 import { SOURCE_PATHS } from "../discovery/helpers";

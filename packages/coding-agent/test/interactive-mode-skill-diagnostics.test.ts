@@ -15,10 +15,9 @@ import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { Composer } from "@oh-my-pi/pi-tui/prompt/composer";
-import { initTheme, stopThemeWatcher } from "@oh-my-pi/pi-tui/theme";
+import { initTheme, stopThemeWatcher } from "../src/ui/theme/service";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import { VirtualTerminal } from "../../tui/test/virtual-terminal";
+import { createModeTerminal, type ModeTerminal } from "./helpers/mode-terminal";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 
 const PANEL = "Skill diagnostics";
@@ -31,7 +30,7 @@ describe("startup skill discovery diagnostics", () => {
 	let registry: ModelRegistry;
 	let session: AgentSession;
 	let mode: InteractiveMode;
-	let terminal: VirtualTerminal;
+	let terminal: ModeTerminal;
 	let first: string;
 	let older: string;
 	let mirror: string;
@@ -55,6 +54,7 @@ describe("startup skill discovery diagnostics", () => {
 	afterEach(async () => {
 		mock.restore();
 		mode?.stop();
+		terminal?.dispose();
 		await session?.dispose();
 		auth?.close();
 		temp?.removeSync();
@@ -93,33 +93,35 @@ describe("startup skill discovery diagnostics", () => {
 			rules: [],
 		});
 		session = created.session;
-		terminal = new VirtualTerminal(columns, 48);
-		const composer = new Composer({ terminal });
-		mode = new InteractiveMode(session, "test", () => {}, undefined, undefined, undefined, composer);
+		terminal = createModeTerminal({ columns, rows: 48, settings: session.settings });
+		mode = new InteractiveMode(session, "test", () => {}, undefined, undefined, undefined, terminal.frame);
 		await mode.init({ suppressWelcomeIntro: true });
 		void mode.getUserInput();
-		await terminal.waitForRender();
+		await waitRender();
 	}
 
 	function screen(): string {
-		return terminal
-			.getViewport()
-			.map(row => Bun.stripANSI(row))
-			.join("\n");
+		return terminal.screen().join("\n");
+	}
+
+	/** VirtualTerminal.waitForRender equivalent: wait for a predicate, else settle. */
+	async function waitRender(predicate?: () => boolean): Promise<void> {
+		if (predicate) await terminal.waitFor(() => predicate());
+		else await terminal.settle();
 	}
 
 	async function openPanel(): Promise<void> {
-		terminal.sendInput("/skills diagnostics");
-		await terminal.waitForRender(() => screen().includes("/skills diagnostics"));
-		terminal.sendInput("\r");
-		await terminal.waitForRender(() => screen().includes(PANEL));
+		terminal.feed("/skills diagnostics");
+		await waitRender(() => screen().includes("/skills diagnostics"));
+		terminal.feed("\r");
+		await waitRender(() => screen().includes(PANEL));
 	}
 
 	it("shows discovered conflicts even with quiet startup and reports details outside the transcript", async () => {
 		cfgStartupQuiet.set(Settings.instance, true);
 		await mount([first, older, mirror], { "startup.quiet": true });
 		expect(screen()).toContain("1 conflicting name; 1 redundant copy");
-		const chatBlocks = mode.chatContainer.children.length;
+		const chatBlocks = session.sessionManager.getEntries().length;
 		await openPanel();
 		const report = screen();
 		expect(report).toContain("older/brainstorming");
@@ -128,17 +130,17 @@ describe("startup skill discovery diagnostics", () => {
 		expect(report).toContain(path.join(mirror, "brainstorming", "SKILL.md"));
 		expect(report).toMatch(/Selection:.*[Dd]iscovery order/);
 		expect(report).toMatch(/Identical to: brainstorming/);
-		expect(mode.chatContainer.children).toHaveLength(chatBlocks);
+		expect(session.sessionManager.getEntries()).toHaveLength(chatBlocks);
 	});
 
 	it("honors explicit false and live toggles without losing resolution details", async () => {
 		await mount([first, older], { "skills.showStartupDiagnostics": false });
 		expect(screen()).not.toContain("Skill discovery:");
 		cfgSkillsShowStartupDiagnostics.override(session.settings, true);
-		await terminal.waitForRender(() => screen().includes("Skill discovery:"));
+		await waitRender(() => screen().includes("Skill discovery:"));
 		expect(screen()).toContain("1 conflicting name");
 		cfgSkillsShowStartupDiagnostics.override(session.settings, false);
-		await terminal.waitForRender(() => !screen().includes("Skill discovery:"));
+		await waitRender(() => !screen().includes("Skill discovery:"));
 		expect(screen()).not.toContain("Skill discovery:");
 		await openPanel();
 		expect(screen()).toContain("older/brainstorming");
@@ -149,11 +151,11 @@ describe("startup skill discovery diagnostics", () => {
 		expect(screen()).not.toContain("Skill discovery:");
 		cfgSkillsCustomDirectories.override(session.settings, [first, older]);
 		await session.refreshSkills();
-		await terminal.waitForRender(() => screen().includes("Skill discovery:"));
+		await waitRender(() => screen().includes("Skill discovery:"));
 		expect(screen()).toContain("1 conflicting name");
 		cfgSkillsCustomDirectories.override(session.settings, [first]);
 		await session.refreshSkills();
-		await terminal.waitForRender(() => !screen().includes("Skill discovery:"));
+		await waitRender(() => !screen().includes("Skill discovery:"));
 		expect(screen()).not.toContain("Skill discovery:");
 	});
 
@@ -200,22 +202,22 @@ describe("startup skill discovery diagnostics", () => {
 		});
 
 		const exclusions = () => cfgUserResourceExclusions.get(session.settings);
-		const waitFor = (text: string) => terminal.waitForRender(() => screen().includes(text));
+		const waitFor = (text: string) => waitRender(() => screen().includes(text));
 
 		async function press(data: string): Promise<void> {
-			terminal.sendInput(data);
-			await terminal.waitForRender();
+			terminal.feed(data);
+			await waitRender();
 		}
 
 		async function closePanel(): Promise<void> {
-			terminal.sendInput("\x1b");
-			await terminal.waitForRender(() => !screen().includes(PANEL));
+			terminal.feed("\x1b");
+			await waitRender(() => !screen().includes(PANEL));
 		}
 
 		/** Answer the open prompt: Yes is the first option, No the second. */
 		async function answer(yes: boolean): Promise<void> {
 			if (!yes) await press("\x1b[B");
-			terminal.sendInput("\r");
+			terminal.feed("\r");
 		}
 
 		/** Distinct copies of one skill: `files` files of `fileBytes` bytes each. */
@@ -261,7 +263,7 @@ describe("startup skill discovery diagnostics", () => {
 
 		it("explains why a lone copy has nothing to analyze, calls no model, and reopens on the same row", async () => {
 			await mount([first, older, solo], smol);
-			const chatBlocks = mode.chatContainer.children.length;
+			const chatBlocks = session.sessionManager.getEntries().length;
 			await openPanel();
 			await press("\x1b[B");
 			await waitFor("Unavailable:");
@@ -270,7 +272,7 @@ describe("startup skill discovery diagnostics", () => {
 			expect(modelCall).not.toHaveBeenCalled();
 			expect(mode.hookSelector).toBeUndefined();
 			await closePanel();
-			expect(mode.chatContainer.children).toHaveLength(chatBlocks);
+			expect(session.sessionManager.getEntries()).toHaveLength(chatBlocks);
 			await openPanel();
 			expect(screen()).toContain("Unavailable:");
 			expect(modelCall).not.toHaveBeenCalled();
@@ -374,7 +376,7 @@ describe("startup skill discovery diagnostics", () => {
 			await waitFor(CONSENT);
 			await answer(true);
 			await waitFor("Sending the listed files");
-			await terminal.waitForRender(() => modelCall.mock.calls.length === 1);
+			await waitRender(() => modelCall.mock.calls.length === 1);
 			expect(modelCall).toHaveBeenCalledTimes(1);
 
 			await press("c");
@@ -382,7 +384,7 @@ describe("startup skill discovery diagnostics", () => {
 			expect(screen()).toContain("cancelled");
 			pending.resolve(verdict());
 			await pending.promise;
-			await terminal.waitForRender();
+			await waitRender();
 			expect(screen()).not.toContain("Relationship:");
 			await press("a");
 			await waitFor("Nothing to apply");
@@ -456,7 +458,7 @@ describe("startup skill discovery diagnostics", () => {
 			await mount([first, older, mirror], smol);
 			await openPanel();
 			terminal.resize(70, 24);
-			await terminal.waitForRender(() => screen().includes("brainstorming"));
+			await waitRender(() => screen().includes("brainstorming"));
 			expect(screen()).toContain(PANEL);
 			expect(screen()).not.toContain("declares.");
 			await press("\t");

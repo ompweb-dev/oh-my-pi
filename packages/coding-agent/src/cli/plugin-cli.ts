@@ -19,7 +19,6 @@ import {
 	parsePluginId,
 } from "../extensibility/plugins/marketplace/index.js";
 import type { InstalledPlugin } from "../extensibility/plugins/types";
-import { theme } from "@oh-my-pi/pi-tui/theme";
 import { defaultPluginDoctorIo, type PluginDoctorIo, runPluginDoctorAnalysis } from "./plugin-doctor-analysis";
 
 // =============================================================================

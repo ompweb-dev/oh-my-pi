@@ -132,7 +132,12 @@ export function resolveTargetLabels(names: string[], host: HostInfo): string[] {
 	for (const name of names) {
 		const resolved = resolveName(name, host);
 		if (!(resolved in AGGREGATE_TARGETS) && !(resolved in ADDON_OUTPUTS)) {
-			const known = [...Object.keys(ADDON_OUTPUTS), ...Object.keys(TARGET_ALIASES), ...Object.keys(AGGREGATE_TARGETS), "host"].join(", ");
+			const known = [
+				...Object.keys(ADDON_OUTPUTS),
+				...Object.keys(TARGET_ALIASES),
+				...Object.keys(AGGREGATE_TARGETS),
+				"host",
+			].join(", ");
 			throw new Error(`Unknown native target "${name}". Known targets: ${known}`);
 		}
 		const label = `//:natives-${resolved}`;

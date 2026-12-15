@@ -19,16 +19,16 @@
  *   omp  → host  {t:"live_transcript", role, turn, text, final} | {t:"live_end", error?}
  */
 import { cfgSpellingAutocomplete } from "@oh-my-pi/pi-coding-agent/modes/settings";
-import { requestTextPrediction, textPredictionBackend } from "@oh-my-pi/pi-coding-agent/predict/client";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { cfgSttEnabled } from "@oh-my-pi/pi-coding-agent/stt/settings";
-import { defaultLoadModeForToolName } from "@oh-my-pi/pi-coding-agent/tools/essential-tools";
 import {
 	type WordCompletionEngine,
 	type WordCompletionMethod,
 	type WordCompletionQuery,
 	wordCompletionQuery,
-} from "@oh-my-pi/pi-tui/prompt/word-completion";
+} from "@oh-my-pi/pi-coding-agent/modes/view-model/prompt/word-completion";
+import { requestTextPrediction, textPredictionBackend } from "@oh-my-pi/pi-coding-agent/predict/client";
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { cfgSttEnabled } from "@oh-my-pi/pi-coding-agent/stt/settings";
+import { defaultLoadModeForToolName } from "@oh-my-pi/pi-coding-agent/tools/essential-tools";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import {
 	BtwBridge,

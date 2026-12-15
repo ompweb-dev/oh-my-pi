@@ -1,7 +1,6 @@
-import { afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { TUI } from "@oh-my-pi/pi-tui";
-import type { DescribeContext, NativeChild, NativeNode, NativeUiEvent } from "@oh-my-pi/pi-tui/native/node";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { afterEach, describe, expect, it } from "bun:test";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
+import { KeybindingsManager } from "@oh-my-pi/pi-coding-agent/config/keybindings/keybindings";
 import type { ResourceAnalysis } from "@oh-my-pi/pi-coding-agent/extensibility/resource-analysis";
 import type {
 	SkillAnalysisCandidate,
@@ -15,12 +14,11 @@ import {
 	SkillDiagnosticsPanel,
 	type SkillDiagnosticsPanelResult,
 } from "@oh-my-pi/pi-coding-agent/modes/components/skill-diagnostics-panel";
-import { StressRenderScheduler } from "../../tui/test/render-stress-scheduler";
-import { VirtualTerminal } from "../../tui/test/virtual-terminal";
+import { extensionTheme } from "../src/ui/extensions/render-output";
 
-// The real panel on a real TUI and terminal, driven by keys. The controller is a recording double whose
-// billing and writing methods fail the test if the panel ever calls them: the panel may only read items,
-// subscribe and cancel running work; everything else must come back to its host as a typed result.
+// The real panel as the host mounts it (an ExtensionRows view), driven by raw key bytes. The controller is a
+// recording double whose billing and writing methods fail the test if the panel ever calls them: the panel may
+// only read items, subscribe and cancel running work; everything else must come back to its host as a typed result.
 const KEYS = {
 	up: "\x1b[A",
 	down: "\x1b[B",
@@ -96,69 +94,24 @@ const lone = (name: string): SkillDiagnosticItem => ({
 	unavailableReason: "Only one loaded copy is available; relationship analysis needs comparable variants.",
 });
 
-const cx: DescribeContext = { cols: 140, reduceMotion: false, dark: true, supports: () => true, feature: () => false };
-
-/** The described node keyed `key` and its key path, which is the `key` its native events carry. */
-function findKeyed(root: NativeNode, key: string): { node: NativeNode; path: string } | undefined {
-	const walk = (described: NativeNode, path: string[]): { node: NativeNode; path: string } | undefined => {
-		const children: readonly NativeChild[] = described.c ?? [];
-		for (let i = 0; i < children.length; i++) {
-			const child = children[i];
-			if (!child || !("k" in child)) continue;
-			const childPath = [...path, child.key ?? String(i)];
-			if (child.key === key) return { node: child, path: childPath.join("/") };
-			const found = walk(child, childPath);
-			if (found) return found;
-		}
-		return undefined;
-	};
-	return walk(root, []);
-}
-
-function mustFind(root: NativeNode, key: string): { node: NativeNode; path: string } {
-	const found = findKeyed(root, key);
-	if (!found) throw new Error(`no described node keyed ${key}`);
-	return found;
-}
-
-/** The actions the described action bar offers, in bar order. */
-function offered(root: NativeNode): string[] {
-	const acts: string[] = [];
-	const walk = (described: NativeNode): void => {
-		if (described.k === "row" && described.p?.role === "omp.btn" && described.p.actions?.click) {
-			acts.push(described.p.actions.click);
-		}
-		for (const child of described.c ?? []) if ("k" in child) walk(child);
-	};
-	walk(root);
-	return acts;
-}
-
-/** A real panel on a real TUI and virtual terminal, with the recording controller double behind it. */
+/** A real panel on a fake host, with the recording controller double behind it. */
 interface View {
 	readonly panel: SkillDiagnosticsPanel;
 	readonly calls: string[];
 	readonly results: SkillDiagnosticsPanelResult[];
 	readonly listeners: Set<() => void>;
-	describe(): NativeNode;
-	native(event: NativeUiEvent): Promise<void>;
+	/** The footer hint row, where the panel offers its actions. */
+	hints(): string;
 	screen(): string;
 	press(data: string): Promise<void>;
 	change(next: SkillDiagnosticItem[]): Promise<void>;
 }
 
 describe("skill diagnostics panel", () => {
-	const opened: { tui: TUI; panel: SkillDiagnosticsPanel }[] = [];
-
-	beforeAll(() => {
-		initTheme();
-	});
+	const opened: SkillDiagnosticsPanel[] = [];
 
 	afterEach(() => {
-		for (const { tui, panel } of opened.splice(0)) {
-			panel.dispose();
-			tui.stop();
-		}
+		for (const panel of opened.splice(0)) panel.dispose();
 	});
 
 	async function open(initial: SkillDiagnosticItem[], size: { columns?: number; rows?: number } = {}): Promise<View> {
@@ -186,18 +139,24 @@ describe("skill diagnostics panel", () => {
 				throw new Error("the panel must not apply a recommendation");
 			},
 		} as unknown as SkillDiagnosticController;
-		const term = new VirtualTerminal(size.columns ?? 140, size.rows ?? 40);
-		const scheduler = new StressRenderScheduler();
-		const tui = new TUI(term, undefined, { renderScheduler: scheduler });
-		const panel = new SkillDiagnosticsPanel(tui, controller, { done: result => results.push(result) });
-		opened.push({ tui, panel });
-		tui.addChild(panel);
-		tui.setFocus(panel);
-		tui.start();
-		await scheduler.drain(term);
-		const screen = () =>
-			term
-				.getViewport()
+		const columns = size.columns ?? 140;
+		const rows = size.rows ?? 40;
+		const ui = {
+			requestRender: () => {},
+			size: () => ({ columns, rows }),
+			suspend: async <R>(run: () => Promise<R>): Promise<R> => run(),
+		};
+		const panel = new SkillDiagnosticsPanel(
+			ui,
+			extensionTheme(currentTheme()),
+			KeybindingsManager.inMemory(),
+			controller,
+			{ done: result => results.push(result) },
+		);
+		opened.push(panel);
+		const screen = (): string =>
+			panel
+				.render(columns)
 				.map(row => Bun.stripANSI(row))
 				.join("\n");
 		return {
@@ -205,23 +164,16 @@ describe("skill diagnostics panel", () => {
 			calls,
 			results,
 			listeners,
-			describe: () => panel.describe(cx),
-			/** A native terminal event, as it would arrive from the described surface. */
-			async native(event: NativeUiEvent): Promise<void> {
-				panel.handleNativeEvent(event);
-				await scheduler.drain(term);
-			},
+			hints: () => screen().split("\n").at(-2) ?? "",
 			screen,
-			/** Type one key, as the terminal would deliver it. */
+			/** Type one key, as the host delivers its raw bytes. */
 			async press(data: string): Promise<void> {
-				term.sendInput(data);
-				await scheduler.drain(term);
+				panel.handleInput(data);
 			},
 			/** The controller changed state, as a background analysis or an RPC client would cause. */
 			async change(next: SkillDiagnosticItem[]): Promise<void> {
 				items = next;
 				for (const listener of listeners) listener();
-				await scheduler.drain(term);
 			},
 		};
 	}
@@ -514,59 +466,38 @@ describe("skill diagnostics panel", () => {
 		expect(view.calls).toEqual([]);
 	});
 
-	// The native surface: the panel's description and the events a native terminal sends back. These pin what the
-	// bar offers and what each event requests, not the layout; no native terminal runtime is exercised here.
-	const rowEvent = (view: View, type: "select" | "activate", item: string): NativeUiEvent => ({
-		type,
-		key: mustFind(view.describe(), "skills").path,
-		item,
-	});
-
-	/** A click on the bar's button; a button the bar does not offer is still delivered, as a late event would be. */
-	const action = (view: View, act: string): NativeUiEvent => ({
-		type: "action",
-		key: findKeyed(view.describe(), act)?.path ?? act,
-		act,
-		mods: [],
-	});
-
-	const selectedRow = (view: View): string | null | undefined => {
-		const { node } = mustFind(view.describe(), "skills");
-		if (node.k !== "list") throw new Error(`expected the sidebar list, got ${node.k}`);
-		return node.p?.selected;
-	};
-
-	it("native select moves the selection and activate requests analysis of the activated row only", async () => {
+	// The rows surface has no native action bar: the footer hint is where the panel offers its
+	// actions, and the keys are how they are requested. These pin what is offered and what each
+	// key requests, including refusing actions that are not offered.
+	it("selects rows with the keys and Enter requests analysis of the selected row only", async () => {
 		const view = await open([group("review"), group("testing"), lone("solo")]);
-		expect(selectedRow(view)).toBe("review");
-		await view.native(rowEvent(view, "select", "testing"));
-		expect(selectedRow(view)).toBe("testing");
-		await view.native(rowEvent(view, "select", "missing"));
-		expect(selectedRow(view)).toBe("testing");
-		expect(view.results).toEqual([]);
+		expect(view.screen()).toContain("/skills/a/review/SKILL.md");
+		await view.press(KEYS.down);
+		expect(view.screen()).toContain("/skills/a/testing/SKILL.md");
 
 		// A lone copy is selected but requests nothing.
-		await view.native(rowEvent(view, "activate", "solo"));
-		expect(selectedRow(view)).toBe("solo");
+		await view.press(KEYS.end);
+		expect(view.screen()).toContain("Unavailable:");
+		await view.press(KEYS.enter);
 		expect(view.results).toEqual([]);
 
-		await view.native(rowEvent(view, "activate", "review"));
+		await view.press(KEYS.home);
+		await view.press(KEYS.enter);
 		expect(view.results).toEqual([{ action: "analyze", selected: "review", prepared: undefined }]);
 
-		// A closed panel ignores further native events.
-		await view.native(rowEvent(view, "select", "testing"));
-		await view.native(action(view, "analyze"));
-		expect(selectedRow(view)).toBe("review");
+		// A closed panel ignores further keys.
+		await view.press(KEYS.down);
+		await view.press(KEYS.enter);
 		expect(view.results).toHaveLength(1);
 		expect(view.calls).toEqual([]);
 	});
 
-	it("offers analyze, apply and cancel in the native action bar only where they can act", async () => {
+	it("offers analyze, apply and cancel in the footer hint only where they can act", async () => {
 		const reloadFailed = record("applied", { applied: true, result: advice, error: "reload failed" });
 		const cases: [string, SkillDiagnosticItem, string[]][] = [
 			["nothing analyzed", group("review"), ["analyze", "close"]],
 			["lone copy", lone("solo"), ["close"]],
-			["running", group("review", { analysis: record("running") }), ["cancel", "close"]],
+			["running", group("review", { analysis: record("running") }), ["cancel analysis", "close"]],
 			[
 				"apply-ready",
 				group("review", { analysis: record("complete", { result: advice }) }),
@@ -596,67 +527,78 @@ describe("skill diagnostics panel", () => {
 			],
 			["applied but reload failed", group("review", { analysis: reloadFailed }), ["analyze", "apply", "close"]],
 		];
-		for (const [label, item, expected] of cases) {
+		for (const [label, item, offered] of cases) {
 			const view = await open([item]);
-			expect({ label, acts: offered(view.describe()) }).toEqual({ label, acts: expected });
+			const hints = view.hints();
+			for (const action of ["analyze", "apply", "cancel analysis", "close"]) {
+				expect({ label, action, offered: hints.includes(action) }).toEqual({
+					label,
+					action,
+					offered: offered.includes(action),
+				});
+			}
 		}
 	});
 
-	it("native actions request analysis, apply and cancel as the keys do, and refuse them when not offered", async () => {
+	it("keys request analysis, apply and cancel, and refuse them when not offered", async () => {
 		const idle = await open([group("review")]);
-		await idle.native(action(idle, "apply"));
-		await idle.native(action(idle, "cancel"));
+		await idle.press("a");
+		await idle.press("c");
 		expect(idle.results).toEqual([]);
 		expect(idle.calls).toEqual([]);
-		await idle.native(action(idle, "analyze"));
+		await idle.press(KEYS.enter);
 		expect(idle.results).toEqual([{ action: "analyze", selected: "review", prepared: undefined }]);
 
 		const prepared = record("prepared");
 		const handedOver = await open([group("review", { analysis: prepared })]);
-		await handedOver.native(action(handedOver, "analyze"));
+		await handedOver.press(KEYS.enter);
 		expect(handedOver.results).toEqual([{ action: "analyze", selected: "review", prepared }]);
 
 		const ready = record("complete", { result: advice });
 		const applying = await open([group("review", { analysis: ready })]);
-		await applying.native(action(applying, "apply"));
+		await applying.press("a");
 		expect(applying.results).toEqual([{ action: "apply", selected: "review", record: ready }]);
 		expect(applying.calls).toEqual([]);
 
 		const running = await open([group("review", { analysis: record("running") })]);
-		await running.native(action(running, "analyze"));
-		await running.native(action(running, "apply"));
+		await running.press(KEYS.enter);
+		await running.press("a");
 		expect(running.results).toEqual([]);
 		expect(running.calls).toEqual([]);
-		await running.native(action(running, "cancel"));
+		await running.press("c");
 		expect(running.calls).toEqual(["cancel:plan-1"]);
 		expect(running.results).toEqual([]);
 
 		const closing = await open([group("review"), group("testing")]);
-		await closing.native(rowEvent(closing, "select", "testing"));
-		await closing.native(action(closing, "close"));
+		await closing.press(KEYS.down);
+		await closing.press(KEYS.escape);
 		expect(closing.results).toEqual([{ action: "close", selected: "testing" }]);
 	});
 
-	it("native selection returns focus to the list and restarts the inspector scroll; detail focus scrolls it", async () => {
-		const view = await open([group("review"), group("testing"), group("other")]);
-		const detailScroll = () => mustFind(view.describe(), "detail").node.scroll;
-		const initial = detailScroll();
+	it("detail focus scrolls the inspector; selecting another row restarts it at the top", async () => {
+		const many = (name: string): SkillDiagnosticItem =>
+			group(name, {
+				skills: [
+					entry(name, `/skills/a/${name}/SKILL.md`),
+					...Array.from({ length: 5 }, (_, index) =>
+						entry(`fork-${index}/${name}`, `/skills/fork-${index}/${name}/SKILL.md`),
+					),
+				],
+			});
+		const view = await open([many("review"), many("testing"), many("other")], { rows: 24 });
+		expect(view.screen()).not.toContain("skill://<name>");
 
 		await view.press(KEYS.tab);
 		await view.press(KEYS.end);
-		const scrolled = detailScroll();
-		expect(scrolled?.by).toBe("end");
-		expect(scrolled?.n).toBeGreaterThan(initial?.n ?? 0);
-		expect(selectedRow(view)).toBe("review");
-
-		await view.native(rowEvent(view, "select", "testing"));
-		const restarted = detailScroll();
-		expect(restarted?.by).toBe("start");
-		expect(restarted?.n).toBeGreaterThan(scrolled?.n ?? 0);
-
-		// Focus is back on the list, so Down selects the next row instead of scrolling.
+		expect(view.screen()).toContain("skill://<name>");
+		// Focus is on the inspector, so Down scrolls instead of selecting.
 		await view.press(KEYS.down);
-		expect(selectedRow(view)).toBe("other");
+		expect(view.screen()).toContain("skill://<name>");
+
+		await view.press(KEYS.tab);
+		await view.press(KEYS.down);
+		expect(view.screen()).toContain("/skills/a/testing/SKILL.md");
+		expect(view.screen()).not.toContain("skill://<name>");
 		expect(view.results).toEqual([]);
 		expect(view.calls).toEqual([]);
 	});

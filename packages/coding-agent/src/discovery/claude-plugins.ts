@@ -9,7 +9,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isRecord, logger, pathIsWithinLexical } from "@oh-my-pi/pi-utils";
-import { registerProvider } from "../capability";
+import { isProviderEnabled, registerProvider } from "../capability";
 import { readFile } from "../capability/fs";
 import { type Hook, hookCapability } from "../capability/hook";
 import { type MCPServer, mcpCapability } from "../capability/mcp";
@@ -53,7 +53,7 @@ async function allowedRoots(
 		ctx.cwd,
 		activeResourceExclusions(ctx.extensionRoots),
 	);
-	const userEnabled = isUserSourceEnabled("claude-plugins", ctx) || isUserSourceEnabled("claude", ctx);
+	const userEnabled = isProviderEnabled("claude-plugins") || isProviderEnabled("claude");
 	const scopedRoots = userEnabled ? roots : roots.filter(root => root.scope === "project" || root.origin !== "claude");
 	const flags = await Promise.all(scopedRoots.map(root => legacyProviderAllowed(root.path, surface)));
 	return { roots: scopedRoots.filter((_, i) => flags[i]), warnings };

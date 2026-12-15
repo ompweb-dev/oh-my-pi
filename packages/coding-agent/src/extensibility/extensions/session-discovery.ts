@@ -4,6 +4,7 @@ import type { EffectiveExtensionRoots } from "../../capability/types";
 import type { Settings } from "../../config/settings";
 import { cfgTodoBackend } from "../../tools/settings";
 import type { EventBus } from "../../utils/event-bus";
+import { cfgUserResourceExclusions } from "../resource-settings";
 import { cfgDisabledExtensions, cfgExtensions } from "../settings";
 import { discoverExtensionPaths, loadExtensions } from "./loader";
 import { partitionStartupExtensions, recordStartupVerdicts } from "./startup-deferral";
@@ -40,6 +41,7 @@ export async function discoverSessionExtensionPaths(
 	return discoverExtensionPaths(configuredPaths, cwd, disabledExtensionIds, {
 		ambient: !explicitOnly,
 		includeAmbientHooks: options.includeAmbientHooks,
+		resourceExclusions: roots?.resourceExclusions ?? cfgUserResourceExclusions.get(settings),
 	});
 }
 

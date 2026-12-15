@@ -18,8 +18,8 @@ import type { ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility
 import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { theme } from "@oh-my-pi/pi-tui/theme";
 import { Database } from "bun:sqlite";
+import { currentExtensionTheme } from "../src/extension-theme";
 import { createHostedAgentSession } from "../src/session";
 
 export type Frame = { t: string } & Record<string, unknown>;
@@ -152,10 +152,8 @@ function silentUi(): ExtensionUIContext {
 		pasteToEditor: () => {},
 		getEditorText: () => "",
 		addAutocompleteProvider: () => {},
-		setEditorComponent: () => {},
-		getEditorComponent: () => undefined,
 		get theme() {
-			return theme;
+			return currentExtensionTheme();
 		},
 		getAllThemes: () => Promise.resolve([]),
 		getTheme: () => Promise.resolve(undefined),

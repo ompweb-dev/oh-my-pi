@@ -4,8 +4,8 @@ import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-sessi
 import { CACHE_WARMING_MODES } from "@oh-my-pi/pi-coding-agent/session/cache-warmer";
 import { isSessionSettled } from "@oh-my-pi/pi-coding-agent/session/session-settle";
 import { buildAvailableSlashCommands } from "@oh-my-pi/pi-coding-agent/slash-commands/available-commands";
+import { parseConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { calculateTokensPerSecond } from "@oh-my-pi/pi-coding-agent/utils/token-rate";
-import { parseConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
 import type { CommandTable, FrameTable } from "./types";
 import { queuedMessageOrigins } from "../correlation";
 

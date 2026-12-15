@@ -1,51 +1,20 @@
 /**
  * `/skills diagnostics`: a fullscreen list and inspector over the session's shared
- * {@link SkillDiagnosticController}. Each row is a skill name; the inspector shows the selected row's
- * issues, copies, provenance and its current and previous model result together.
+ * {@link SkillDiagnosticController}, as an {@link ExtensionRows} view the host draws as a canvas. Each row is a
+ * skill name; the inspector shows the selected row's issues, copies, provenance and its current and previous
+ * model result together.
  *
  * The panel only reads controller state and cancels work that is already running. Anything that sends
  * files to a model or writes a decision needs its own consent dialog, so those keys close the panel with
  * a typed result for the host (`slash-commands/skill-diagnostics-panel.ts`) to confirm and perform before
  * reopening it. Opening and navigating never call a model.
  */
-import {
-	type Component,
-	Ellipsis,
-	matchesKey,
-	type TUI,
-	truncateToWidth,
-	visibleWidth,
-	wrapTextWithAnsi,
-} from "@oh-my-pi/pi-tui";
-import { formatKeyHint } from "@oh-my-pi/pi-tui/app-keybindings";
-import { editorKey, editorKeys } from "@oh-my-pi/pi-tui/chrome/keybinding-hints";
-import { ScrollView } from "@oh-my-pi/pi-tui/components/scroll-view";
-import {
-	matchesSelectCancel,
-	matchesSelectDown,
-	matchesSelectPageDown,
-	matchesSelectPageUp,
-	matchesSelectUp,
-} from "@oh-my-pi/pi-tui/keybinding-matchers";
-import { col, compact, node, span, text } from "@oh-my-pi/pi-tui/native/describe";
-import {
-	type DescribeContext,
-	leafKey,
-	type NativeNode,
-	type NativeScroll,
-	type NativeUiEvent,
-} from "@oh-my-pi/pi-tui/native/node";
-import { actionBar, actionButton, hintsRow, type NativeHint } from "@oh-my-pi/pi-tui/native/overlay";
-import { sanitizeDisplaySingleLine as line } from "@oh-my-pi/pi-tui/overlays/extensions/display-text";
-import {
-	describeHubFrame,
-	describeHubSidebar,
-	HubFrame,
-	type SidebarEntry,
-	type SidebarStyle,
-} from "@oh-my-pi/pi-tui/overlays/hub-frame";
-import { shortenPath } from "@oh-my-pi/pi-tui/render/render-utils";
-import { theme } from "@oh-my-pi/pi-tui/theme";
+import { decodeInput } from "@oh-my-pi/pi-tui/driver/input/decoder";
+import { truncate, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
+import type { KeybindingsManager } from "../../config/keybindings/keybindings";
+import { matchesSelectCancel, selectKeyId } from "../../config/keybindings/matchers";
+import type { ExtensionRows, ExtensionTheme, ExtensionUiHost } from "../../extensibility/extensions/render-types";
+import { sanitizeDisplaySingleLine as line } from "../../extensibility/inventory/display-text";
 import type {
 	SkillAnalysisStatus,
 	SkillDiagnosticAnalysisRecord,
@@ -54,6 +23,15 @@ import type {
 	SkillDiagnosticItem,
 } from "../../extensibility/skill-diagnostic-controller";
 import type { SkillDiagnosticEntry } from "../../extensibility/skill-diagnostics";
+import { actionKey, formatKeyHint } from "../../ui/keys/hints";
+import {
+	hubFrameRows,
+	hubGeometry,
+	hubSidebarRows,
+	type HubSidebarEntry,
+	type HubSidebarStyle,
+} from "../../ui/styles/pickers/hub-frame";
+import { shortenPath } from "../../utils/render-utils";
 import { SELECTION_REASONS } from "../utils/skill-diagnostics";
 
 /** How the panel closed; analyze and apply are performed by the host after its consent dialogs. */
@@ -108,15 +86,15 @@ const ISSUE_TEXT: Record<SkillDiagnosticIssue, string> = {
 	redundancy: "Redundant: identical or same-origin copies exist and are not loaded.",
 	"missing-provenance": "Provenance is missing: a copy does not declare where it came from.",
 };
-/** Per-status word, row/heading tone and `theme.status` glyph key; the glyph is read at render so theme changes apply. */
-const RESULT: Record<SkillAnalysisStatus, { word: string; tone: Tone; icon: keyof typeof theme.status }> = {
-	prepared: { word: "prepared", tone: "warning", icon: "pending" },
-	running: { word: "analyzing", tone: "accent", icon: "running" },
-	complete: { word: "analyzed", tone: "success", icon: "success" },
-	failed: { word: "failed", tone: "error", icon: "error" },
-	cancelled: { word: "cancelled", tone: "dim", icon: "aborted" },
-	applied: { word: "applied", tone: "success", icon: "success" },
-	stale: { word: "stale", tone: "warning", icon: "warning" },
+/** Per-status word, row/heading tone and status glyph key (`theme.symbols.symbol`). */
+const RESULT: Record<SkillAnalysisStatus, { word: string; tone: Tone; icon: string }> = {
+	prepared: { word: "prepared", tone: "warning", icon: "status.pending" },
+	running: { word: "analyzing", tone: "accent", icon: "status.running" },
+	complete: { word: "analyzed", tone: "success", icon: "status.success" },
+	failed: { word: "failed", tone: "error", icon: "status.error" },
+	cancelled: { word: "cancelled", tone: "dim", icon: "status.aborted" },
+	applied: { word: "applied", tone: "success", icon: "status.success" },
+	stale: { word: "stale", tone: "warning", icon: "status.warning" },
 };
 const NOTICE_TONE: Record<SkillDiagnosticsPanelNotice["tone"], Tone> = {
 	info: "accent",
@@ -126,9 +104,8 @@ const NOTICE_TONE: Record<SkillDiagnosticsPanelNotice["tone"], Tone> = {
 
 const EMPTY_PARAS: readonly Para[] = [{ text: "No skills are loaded in this session.", tone: "dim" }];
 
-/** A plain letter key in either case, as the legacy and kitty keyboard protocols deliver it. */
-const isLetter = (data: string, letter: "a" | "c"): boolean =>
-	matchesKey(data, letter) || matchesKey(data, `shift+${letter}`) || data === letter.toUpperCase();
+/** A plain letter key in either case, as a decoded key id (`a`, or `shift+a` for the capital). */
+const isLetter = (id: string, letter: "a" | "c"): boolean => id === letter || id === `shift+${letter}`;
 
 /** The lead issue's word, plus how many more the row has: `conflict +2`. */
 function issueWord(item: SkillDiagnosticItem): string | undefined {
@@ -138,20 +115,20 @@ function issueWord(item: SkillDiagnosticItem): string | undefined {
 }
 
 /** Icon, tone and the short annotation of a row: issues or clean, plus the latest result state. */
-function rowState(item: SkillDiagnosticItem): { tone: Tone; icon: string; word: string } {
+function rowState(item: SkillDiagnosticItem, theme: ExtensionTheme): { tone: Tone; icon: string; word: string } {
 	const record = item.analysis ?? item.lastAnalysis;
 	const word = issueWord(item) ?? "clean";
 	if (record) {
 		return {
 			tone: RESULT[record.status].tone,
-			icon: theme.status[RESULT[record.status].icon],
+			icon: theme.symbols.symbol(RESULT[record.status].icon),
 			word: `${word === "clean" ? "" : `${word} · `}${RESULT[record.status].word}`,
 		};
 	}
 	// Only comparable groups call for action; a lone copy's missing origin stays quiet.
 	return item.canAnalyze
-		? { tone: "warning", icon: theme.status.warning, word }
-		: { tone: "dim", icon: theme.status.enabled, word };
+		? { tone: "warning", icon: theme.symbols.symbol("status.warning"), word }
+		: { tone: "dim", icon: theme.symbols.symbol("status.enabled"), word };
 }
 
 const NOTHING_TO_APPLY = "Nothing to apply: analyze first (Enter). Nothing is applied automatically.";
@@ -373,13 +350,13 @@ function inspect(item: SkillDiagnosticItem): Para[] {
 	return paras;
 }
 
-function paint(para: Para): string {
+function paint(para: Para, theme: ExtensionTheme): string {
 	const body = para.strong ? theme.bold(para.text) : para.text;
 	return para.tone === "text" ? body : theme.fg(para.tone, body);
 }
 
 /** Wrap paragraphs to `width`; wrapped rows keep their paragraph's indent behind a one-column gutter. */
-function renderParas(paras: readonly Para[], width: number): string[] {
+function renderParas(paras: readonly Para[], width: number, theme: ExtensionTheme): string[] {
 	const rows: string[] = [];
 	for (const para of paras) {
 		if (para.text === "") {
@@ -388,79 +365,43 @@ function renderParas(paras: readonly Para[], width: number): string[] {
 		}
 		const indent = (para.indent ?? 0) + 1;
 		const pad = " ".repeat(indent);
-		for (const wrapped of wrapTextWithAnsi(paint(para), Math.max(1, width - indent))) rows.push(pad + wrapped);
+		for (const wrapped of wrap(paint(para, theme), Math.max(1, width - indent))) rows.push(pad + wrapped);
 	}
 	return rows;
 }
 
-function describePara(para: Para): NativeNode {
-	if (para.text === "") return text(" ");
-	const style = compact([para.tone === "text" ? undefined : para.tone, para.strong ? "strong" : undefined]).join(" ");
-	return text([span(" ".repeat(para.indent ?? 0) + para.text, style === "" ? undefined : style)], { wrap: "word" });
-}
-
-export class SkillDiagnosticsPanel implements Component {
-	readonly #tui: TUI;
+export class SkillDiagnosticsPanel implements ExtensionRows {
+	readonly #ui: ExtensionUiHost;
+	readonly #theme: ExtensionTheme;
+	readonly #keybindings: KeybindingsManager;
 	readonly #controller: SkillDiagnosticController;
 	readonly #done: (result: SkillDiagnosticsPanelResult) => void;
-	readonly #unsubscribe: () => void;
-	readonly #detail = new ScrollView([], {
-		height: 0,
-		scrollbar: "auto",
-		ellipsis: Ellipsis.Omit,
-		theme: { track: value => theme.fg("dim", value), thumb: value => theme.fg("accent", value) },
-	});
+	#unsubscribe: () => void;
 	#items: readonly SkillDiagnosticItem[] = [];
-	#entries: SidebarEntry<"skill">[] = [];
+	#entries: HubSidebarEntry[] = [];
 	#selected: string | undefined;
 	#selectedIndex = 0;
 	#focus: "list" | "detail" = "list";
 	#notice: SkillDiagnosticsPanelNotice | undefined;
 	#closed = false;
-	/** Bumped on every visible change; the native description is rebuilt when it moves. */
-	#version = 0;
-	#scroll: NativeScroll | undefined;
-	#native: { version: number; scroll: NativeScroll | undefined; node: NativeNode } | undefined;
+	/** First sidebar row drawn; adjusted at render so the selection stays in view. */
+	#listScroll = 0;
+	/** Inspector rows scrolled past; clamped to the last full page at render. */
+	#detailScroll = 0;
+	/** Inspector length and page height as last rendered, for the scroll keys. */
+	#detailLength = 0;
+	#detailViewport = 1;
 
-	#sidebarStyle = (entry: SidebarEntry<"skill">, index: number): SidebarStyle => {
-		const item = this.#items[index];
-		if (!item) return { icon: " ", annotation: "" };
-		const state = rowState(item);
-		return {
-			icon: theme.fg(state.tone, state.icon),
-			annotation: theme.fg(state.tone, entry.annotation ?? ""),
-			muted: !item.canAnalyze && !item.analysis && !item.lastAnalysis,
-		};
-	};
-
-	#renderBody = (width: number, height: number | undefined): readonly string[] => {
-		const rows = Math.max(1, Math.floor(height ?? 10));
-		const lines = [...this.#headLines(width), ""];
-		const item = this.#current();
-		this.#detail.setLines(renderParas(item ? inspect(item) : EMPTY_PARAS, Math.max(1, width - 1)));
-		this.#detail.setHeight(Math.max(1, rows - lines.length));
-		lines.push(...this.#detail.render(width));
-		while (lines.length < rows) lines.push("");
-		return lines.slice(0, rows);
-	};
-
-	readonly #frame: HubFrame = new HubFrame(
-		"Skill diagnostics",
-		SIDEBAR_BOUNDS,
-		(width, rows) =>
-			this.#frame.renderSidebar(
-				this.#entries,
-				width,
-				rows,
-				{ id: this.#selected ?? "", focused: this.#focus === "list", follow: true, clamp: true },
-				this.#sidebarStyle,
-			),
-		this.#renderBody,
-		{ bodyMinWidth: BODY_MIN_WIDTH, preserveSidebar: true },
-	);
-
-	constructor(tui: TUI, controller: SkillDiagnosticController, options: SkillDiagnosticsPanelOptions) {
-		this.#tui = tui;
+	constructor(
+		ui: ExtensionUiHost,
+		theme: ExtensionTheme,
+		keybindings: KeybindingsManager,
+		controller: SkillDiagnosticController,
+		options: SkillDiagnosticsPanelOptions,
+	) {
+		this.#ui = ui;
+		this.#theme = theme;
+		this.#keybindings = keybindings;
 		this.#controller = controller;
 		this.#done = options.done;
 		this.#selected = options.initialName;
@@ -474,106 +415,101 @@ export class SkillDiagnosticsPanel implements Component {
 	}
 
 	dispose(): void {
-		this.#unsubscribe();
-		this.#detail.dispose();
-	}
-
-	invalidate(): void {
-		this.#version++;
-		this.#frame.invalidate();
+		this.#unsubscribeOnce();
 	}
 
 	render(width: number): readonly string[] {
-		const footer = this.#frame.renderFooter(width - 4, this.#hint());
-		return this.#frame.render(width, this.#terminalRows(), this.#entries, footer);
+		const theme = this.#theme;
+		const contentRows = Math.max(1, this.#terminalRows() - 4);
+		const geometry = hubGeometry(width, this.#entries, SIDEBAR_BOUNDS, BODY_MIN_WIDTH);
+		this.#listScroll = Math.max(
+			0,
+			Math.min(this.#listScroll, Math.max(0, this.#entries.length - contentRows), this.#selectedIndex),
+		);
+		if (this.#selectedIndex >= this.#listScroll + contentRows) {
+			this.#listScroll = this.#selectedIndex - contentRows + 1;
+		}
+		const sidebar = hubSidebarRows(
+			theme,
+			this.#entries,
+			geometry.sidebar,
+			contentRows,
+			{ activeId: this.#selected ?? "", focused: this.#focus === "list", scroll: this.#listScroll },
+			this.#sidebarStyle,
+		);
+		const body = this.#renderBody(geometry.body, contentRows);
+		return hubFrameRows(theme, width, "Skill diagnostics", sidebar, body, this.#hint(), geometry.sidebar);
 	}
 
 	handleInput(data: string): void {
 		if (this.#closed) return;
 		this.#refresh();
 		this.#notice = undefined;
-		if (matchesSelectCancel(data)) {
-			this.#finish({ action: "close", selected: this.#selected });
-			return;
-		}
-		if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
-			this.#focus = this.#focus === "list" ? "detail" : "list";
-		} else if (matchesKey(data, "enter") || matchesKey(data, "return") || data === "\n") {
-			this.#analyze();
-		} else if (isLetter(data, "a")) {
-			this.#apply();
-		} else if (isLetter(data, "c")) {
-			this.#cancelRunning();
-		} else if (this.#focus === "detail") {
-			this.#scrollDetail(data);
-		} else {
-			this.#navigate(data);
+		// The host hands over one key's raw bytes (or a bracketed paste, which
+		// this panel ignores); decode to canonical key ids before matching.
+		for (const event of decodeInput(data)) {
+			if (this.#closed) break;
+			if (event.type === "key" && event.key.kind !== "release") this.#handleKey(event.key.id);
 		}
 		this.#touch();
 	}
 
-	// ── Native surface ────────────────────────────────────────────────────────────────────────────
+	// ── Chrome ────────────────────────────────────────────────────────────────────────────────────
 
-	describe(_cx: DescribeContext): NativeNode {
-		const cached = this.#native;
-		if (cached && cached.version === this.#version && cached.scroll === this.#scroll) return cached.node;
-		const item = this.#current();
-		const { analyze, apply, cancel } = this.#actions();
-		const detail: NativeNode = {
-			...col((item ? inspect(item) : [...EMPTY_PARAS]).map(describePara), { gap: "xs" }),
-			key: "detail",
-			scroll: this.#scroll,
+	#sidebarStyle = (entry: HubSidebarEntry, index: number): HubSidebarStyle => {
+		const item = this.#items[index];
+		if (!item) return { icon: " ", annotation: "" };
+		const state = rowState(item, this.#theme);
+		return {
+			icon: this.#theme.fg(state.tone, state.icon),
+			annotation: this.#theme.fg(state.tone, entry.annotation ?? ""),
+			muted: !item.canAnalyze && !item.analysis && !item.lastAnalysis,
 		};
-		const hints: NativeHint[] = [
-			{ keys: ["up", "down"], label: "select" },
-			{ keys: ["tab"], label: this.#focus === "list" ? "scroll details" : "back to list" },
-		];
-		const described = describeHubFrame(
-			"omp.hub.skill-diagnostics",
-			"Skill diagnostics",
-			describeHubSidebar(this.#entries, this.#selected ?? "", this.#sidebarStyle, "skills"),
-			node("col", { gap: "sm", grow: 1 }, [text(this.#headSpans(), { wrap: "word" }), detail], "body"),
-			node(
-				"col",
-				{ gap: "xs" },
-				[
-					actionBar([
-						...compact([
-							analyze && actionButton("Analyze with AI", "analyze", { keys: "enter", tone: "accent" }),
-							apply && actionButton("Apply recommendation", "apply", { keys: "a" }),
-							cancel && actionButton("Cancel analysis", "cancel", { keys: "c", tone: "error" }),
-						]),
-						null,
-						actionButton("Close", "close", { keys: "escape" }),
-					]),
-					hintsRow(hints),
-				],
-				"footer",
-			),
-		);
-		this.#native = { version: this.#version, scroll: this.#scroll, node: described };
-		return described;
+	};
+
+	#renderBody(width: number, rows: number): string[] {
+		const head = this.#headLines(width);
+		const item = this.#current();
+		const detail = renderParas(item ? inspect(item) : EMPTY_PARAS, Math.max(1, width), this.#theme);
+		const viewport = Math.max(1, rows - head.length - 1);
+		this.#detailLength = detail.length;
+		this.#detailViewport = viewport;
+		this.#detailScroll = Math.max(0, Math.min(this.#detailScroll, Math.max(0, detail.length - viewport)));
+		const lines = [...head, "", ...detail.slice(this.#detailScroll, this.#detailScroll + viewport)];
+		while (lines.length < rows) lines.push("");
+		return lines.slice(0, rows);
 	}
 
-	handleNativeEvent(event: NativeUiEvent): void {
-		if (this.#closed) return;
-		this.#refresh();
-		this.#notice = undefined;
-		if ((event.type === "select" || event.type === "activate") && leafKey(event.key) === "skills") {
-			const index = this.#items.findIndex(item => item.name === event.item);
-			if (index < 0) return;
-			this.#focus = "list";
-			this.#select(index);
-			if (event.type === "activate") this.#analyze();
-		} else if (event.type === "action") {
-			if (event.act === "analyze") this.#analyze();
-			else if (event.act === "apply") this.#apply();
-			else if (event.act === "cancel") this.#cancelRunning();
-			else if (event.act === "close") this.#finish({ action: "close", selected: this.#selected });
-		} else {
-			return;
+	#summary(): string {
+		const comparable = this.#items.filter(item => item.canAnalyze).length;
+		const running = this.#items.filter(item => item.analysis?.status === "running").length;
+		return `${this.#items.length} skill${this.#items.length === 1 ? "" : "s"} · ${comparable} comparable${running > 0 ? ` · ${running} analyzing` : ""}`;
+	}
+
+	#headLines(width: number): string[] {
+		if (this.#notice) {
+			const painted = this.#theme.fg(NOTICE_TONE[this.#notice.tone], ` ${line(this.#notice.text)}`);
+			return wrap(painted, Math.max(1, width)).slice(0, MAX_NOTICE_LINES);
 		}
-		this.#touch();
+		return [truncate(this.#theme.fg("muted", ` ${this.#summary()}`), width)];
+	}
+
+	#hint(): string {
+		const { analyze, apply, cancel } = this.#actions();
+		const analysis = this.#current()?.analysis;
+		const up = actionKey("tui.select.up", this.#keybindings) || formatKeyHint("up");
+		const down = actionKey("tui.select.down", this.#keybindings) || formatKeyHint("down");
+		const close = actionKey("tui.select.cancel", this.#keybindings) || formatKeyHint("escape");
+		const parts: (string | false)[] = [
+			analyze &&
+				`${formatKeyHint("enter")} ${analysis && analysis.status !== "prepared" ? "analyze again" : "analyze"}`,
+			apply && `${formatKeyHint("a")} apply`,
+			cancel && `${formatKeyHint("c")} cancel analysis`,
+			`${up}/${down} select`,
+			`${formatKeyHint("tab")} ${this.#focus === "list" ? "scroll details" : "back to list"}`,
+			`${close} close`,
+		];
+		return parts.filter((part): part is string => part !== false).join(" · ");
 	}
 
 	// ── State ─────────────────────────────────────────────────────────────────────────────────────
@@ -585,15 +521,15 @@ export class SkillDiagnosticsPanel implements Component {
 		const found = items.findIndex(item => item.name === this.#selected);
 		const index = found >= 0 ? found : Math.min(this.#selectedIndex, Math.max(0, items.length - 1));
 		const name = items[index]?.name;
-		if (name !== this.#selected) this.#resetDetailScroll();
+		if (name !== this.#selected) this.#detailScroll = 0;
 		this.#items = items;
 		this.#selectedIndex = index;
 		this.#selected = name;
-		this.#entries = items.map((item): SidebarEntry<"skill"> => {
-			const word = rowState(item).word;
+		this.#entries = items.map((item): HubSidebarEntry => {
+			const word = rowState(item, this.#theme).word;
 			// Pre-cut the label so the annotation always fits the widest sidebar.
 			const room = Math.max(4, SIDEBAR_BOUNDS.max - 5 - visibleWidth(word));
-			return { id: item.name, kind: "skill", label: truncateToWidth(line(item.name), room), annotation: word };
+			return { id: item.name, kind: "skill", label: truncate(line(item.name), room), annotation: word };
 		});
 	}
 
@@ -611,8 +547,7 @@ export class SkillDiagnosticsPanel implements Component {
 	}
 
 	#touch(): void {
-		this.#version++;
-		this.#tui.requestRender();
+		this.#ui.requestRender();
 	}
 
 	#say(tone: SkillDiagnosticsPanelNotice["tone"], message: string): void {
@@ -622,16 +557,41 @@ export class SkillDiagnosticsPanel implements Component {
 	#finish(result: SkillDiagnosticsPanelResult): void {
 		if (this.#closed) return;
 		this.#closed = true;
-		// The host disposes the component on done, but never keep a finished panel subscribed to the session.
-		this.#unsubscribe();
+		// The host disposes the view on done, but never keep a finished panel subscribed to the session.
+		this.#unsubscribeOnce();
 		this.#done(result);
 	}
 
-	#terminalRows(): number {
-		return Math.max(16, this.#tui.terminal?.rows || process.stdout.rows || 40);
+	#unsubscribeOnce(): void {
+		const unsubscribe = this.#unsubscribe;
+		this.#unsubscribe = () => {};
+		unsubscribe();
 	}
 
-	// ── Actions ───────────────────────────────────────────────────────────────────────────────────
+	#terminalRows(): number {
+		const rows = Math.floor(this.#ui.size().rows);
+		return rows > 0 ? rows : 40;
+	}
+
+	// ── Keys and actions ──────────────────────────────────────────────────────────────────────────
+
+	#handleKey(id: string): void {
+		if (matchesSelectCancel(id, this.#keybindings)) {
+			this.#finish({ action: "close", selected: this.#selected });
+		} else if (id === "tab" || id === "shift+tab") {
+			this.#focus = this.#focus === "list" ? "detail" : "list";
+		} else if (id === "enter" || selectKeyId(id, this.#keybindings) === "enter") {
+			this.#analyze();
+		} else if (isLetter(id, "a")) {
+			this.#apply();
+		} else if (isLetter(id, "c")) {
+			this.#cancelRunning();
+		} else if (this.#focus === "detail") {
+			this.#scrollDetail(id);
+		} else {
+			this.#navigate(id);
+		}
+	}
 
 	/** Enter: ask the host to prepare and confirm an analysis. Rows with nothing to compare explain why instead. */
 	#analyze(): void {
@@ -683,14 +643,15 @@ export class SkillDiagnosticsPanel implements Component {
 
 	// ── Navigation ────────────────────────────────────────────────────────────────────────────────
 
-	#navigate(data: string): void {
+	#navigate(id: string): void {
 		const page = Math.max(1, this.#terminalRows() - 8);
-		if (matchesSelectUp(data)) this.#select(this.#selectedIndex - 1);
-		else if (matchesSelectDown(data)) this.#select(this.#selectedIndex + 1);
-		else if (matchesSelectPageUp(data)) this.#select(this.#selectedIndex - page);
-		else if (matchesSelectPageDown(data)) this.#select(this.#selectedIndex + page);
-		else if (matchesKey(data, "home")) this.#select(0);
-		else if (matchesKey(data, "end")) this.#select(this.#items.length - 1);
+		const key = selectKeyId(id, this.#keybindings);
+		if (key === "up") this.#select(this.#selectedIndex - 1);
+		else if (key === "down") this.#select(this.#selectedIndex + 1);
+		else if (key === "pageUp") this.#select(this.#selectedIndex - page);
+		else if (key === "pageDown") this.#select(this.#selectedIndex + page);
+		else if (id === "home") this.#select(0);
+		else if (id === "end") this.#select(this.#items.length - 1);
 	}
 
 	#select(index: number): void {
@@ -699,66 +660,19 @@ export class SkillDiagnosticsPanel implements Component {
 		if (!item || next === this.#selectedIndex) return;
 		this.#selectedIndex = next;
 		this.#selected = item.name;
-		this.#resetDetailScroll();
+		this.#detailScroll = 0;
 	}
 
-	#resetDetailScroll(): void {
-		this.#detail.scrollToTop();
-		this.#scroll = { by: "start", n: (this.#scroll?.n ?? 0) + 1 };
-	}
-
-	/** Detail focus: the arrow, page, Home and End keys scroll; natively the terminal scrolls the same node. */
-	#scrollDetail(data: string): void {
-		const by: NativeScroll["by"] | undefined = matchesSelectUp(data)
-			? "line-up"
-			: matchesSelectDown(data)
-				? "line-down"
-				: matchesSelectPageUp(data)
-					? "page-up"
-					: matchesSelectPageDown(data)
-						? "page-down"
-						: matchesKey(data, "home")
-							? "start"
-							: matchesKey(data, "end")
-								? "end"
-								: undefined;
-		if (by === undefined) return;
-		this.#scroll = { by, n: (this.#scroll?.n ?? 0) + 1 };
-		this.#detail.handleScrollKey(data);
-	}
-
-	// ── Chrome ────────────────────────────────────────────────────────────────────────────────────
-
-	#summary(): string {
-		const comparable = this.#items.filter(item => item.canAnalyze).length;
-		const running = this.#items.filter(item => item.analysis?.status === "running").length;
-		return `${this.#items.length} skill${this.#items.length === 1 ? "" : "s"} · ${comparable} comparable${running > 0 ? ` · ${running} analyzing` : ""}`;
-	}
-
-	#headLines(width: number): string[] {
-		if (this.#notice) {
-			const painted = theme.fg(NOTICE_TONE[this.#notice.tone], ` ${line(this.#notice.text)}`);
-			return wrapTextWithAnsi(painted, Math.max(1, width)).slice(0, MAX_NOTICE_LINES);
-		}
-		return [truncateToWidth(theme.fg("muted", ` ${this.#summary()}`), width)];
-	}
-
-	#headSpans() {
-		if (this.#notice) return [span(line(this.#notice.text), NOTICE_TONE[this.#notice.tone])];
-		return [span(this.#summary(), "muted")];
-	}
-
-	#hint(): string {
-		const { analyze, apply, cancel } = this.#actions();
-		const analysis = this.#current()?.analysis;
-		return compact([
-			analyze &&
-				`${formatKeyHint("enter")} ${analysis && analysis.status !== "prepared" ? "analyze again" : "analyze"}`,
-			apply && `${formatKeyHint("a")} apply`,
-			cancel && `${formatKeyHint("c")} cancel analysis`,
-			`${editorKeys("tui.select.up", "tui.select.down")} select`,
-			`${formatKeyHint("tab")} ${this.#focus === "list" ? "scroll details" : "back to list"}`,
-			`${editorKey("tui.select.cancel")} close`,
-		]).join(" · ");
+	/** Detail focus: the arrow, page, Home and End keys scroll the inspector in place. */
+	#scrollDetail(id: string): void {
+		const key = selectKeyId(id, this.#keybindings);
+		if (key === "up") this.#detailScroll -= 1;
+		else if (key === "down") this.#detailScroll += 1;
+		else if (key === "pageUp") this.#detailScroll -= this.#detailViewport;
+		else if (key === "pageDown") this.#detailScroll += this.#detailViewport;
+		else if (id === "home") this.#detailScroll = 0;
+		else if (id === "end") this.#detailScroll = this.#detailLength;
+		else return;
+		this.#detailScroll = Math.max(0, this.#detailScroll);
 	}
 }

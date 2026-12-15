@@ -3,7 +3,7 @@
  * diagnostics` panel and `plugin doctor --analyze` so both disclose the same boundary and both settle caps
  * before the first prompt.
  */
-import { sanitizeDisplaySingleLine } from "@oh-my-pi/pi-tui/overlays/extensions/display-text";
+import { sanitizeDisplaySingleLine } from "./inventory/display-text";
 import { MAX_RESOURCE_ANALYSIS_PROMPT_BYTES, preflightResourceAnalysis } from "./resource-analysis";
 import type { ResourceSnapshot } from "./resource-snapshot";
 

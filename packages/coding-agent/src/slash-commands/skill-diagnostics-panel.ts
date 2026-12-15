@@ -1,29 +1,24 @@
-import { type OverlayOptions, truncateToWidth } from "@oh-my-pi/pi-tui";
-import {
-	sanitizeDisplayText,
-	sanitizeDisplaySingleLine as line,
-} from "@oh-my-pi/pi-tui/overlays/extensions/display-text";
+import { errorMessage } from "@oh-my-pi/pi-utils";
+import type { ExtensionCustomOptions } from "../extensibility/extensions/types";
+import { sanitizeDisplayText, sanitizeDisplaySingleLine as line } from "../extensibility/inventory/display-text";
+import { INCOMPLETE_COVERAGE_DISCLOSURE, listFiles } from "../extensibility/resource-consent";
 import type {
 	SkillDiagnosticAnalysisRecord,
 	SkillDiagnosticController,
 } from "../extensibility/skill-diagnostic-controller";
-import { INCOMPLETE_COVERAGE_DISCLOSURE, listFiles } from "../extensibility/resource-consent";
 import {
 	SkillDiagnosticsPanel,
 	type SkillDiagnosticsPanelNotice,
 	type SkillDiagnosticsPanelResult,
 } from "../modes/components/skill-diagnostics-panel";
 import type { InteractiveModeContext } from "../modes/types";
-import { errorMessage } from "./helpers/parse";
+import { truncateToWidth } from "../utils/text-width";
 
 /** Same fullscreen modal the other hubs use. Mouse reporting stays off so paths can be selected and copied. */
-const PANEL_OVERLAY: OverlayOptions = {
-	anchor: "bottom-center",
-	width: "100%",
-	maxHeight: "100%",
-	margin: 0,
+const PANEL_OVERLAY: ExtensionCustomOptions = {
+	overlay: true,
 	fullscreen: true,
-	mouseTracking: false,
+	mouse: "off",
 };
 
 const SESSION_CHANGED = "Session changed; request analysis again in the current session";
@@ -44,13 +39,13 @@ export async function runSkillDiagnosticsPanel(ctx: InteractiveModeContext): Pro
 	for (;;) {
 		const shown = notice;
 		const result = await ctx.showHookCustom<SkillDiagnosticsPanelResult>(
-			(tui, _theme, _keybindings, done) =>
-				new SkillDiagnosticsPanel(tui, controller, {
+			(ui, theme, keybindings, done) =>
+				new SkillDiagnosticsPanel(ui, theme, keybindings, controller, {
 					initialName: lastSelected.get(controller),
 					notice: shown,
 					done,
 				}),
-			{ overlay: true, overlayOptions: PANEL_OVERLAY },
+			PANEL_OVERLAY,
 		);
 		if (result.selected !== undefined) lastSelected.set(controller, result.selected);
 		if (result.action === "close") return;

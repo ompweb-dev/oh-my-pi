@@ -10,21 +10,30 @@
  *   omp → host  {t:"extension_error", extensionPath, event, error}   an extension handler threw
  *   omp → host  {t:"extension_error", action, error}                 an extension's message send failed
  */
+import { KeybindingsManager } from "@oh-my-pi/pi-coding-agent/config/keybindings/keybindings";
 import type {
+	ExtensionRender,
+	ExtensionRows,
 	ExtensionUIContext,
-	ExtensionUiComponent,
+	ExtensionUiHost,
 } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { timedOutAskDialogResult } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { SessionHostContext } from "@oh-my-pi/pi-coding-agent/main";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { type Terminal, TUI } from "@oh-my-pi/pi-tui";
-import { KeybindingsManager } from "@oh-my-pi/pi-tui/app-keybindings";
-import { theme } from "@oh-my-pi/pi-tui/theme";
+import { createRoot, effect } from "@oh-my-pi/pi-tui";
+import { bubbleKey, bubblePaste } from "@oh-my-pi/pi-tui/dispatch";
+import { decodeInput } from "@oh-my-pi/pi-tui/driver/input/decoder";
+import { isUiNode, UiNode } from "@oh-my-pi/pi-tui/node";
+import { staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
+import { renderBlock } from "@oh-my-pi/pi-tui/term/render";
+import { truncate } from "@oh-my-pi/pi-tui/text/width";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { logger } from "@oh-my-pi/pi-utils";
-import { type ByteReader, type CustomFactory, HostChannel } from "./channel";
+import { type ByteReader, type CustomFactory, HostChannel, isExtensionRows } from "./channel";
+import { currentExtensionTheme } from "./extension-theme";
 
-// shortcut: custom components render at a fixed width; take the browser's width when a host sends one.
+// shortcut: custom views render at a fixed width; take the browser's width when a host sends one.
 const CUSTOM_COLUMNS = 100;
 const CUSTOM_ROWS = 40;
 
@@ -52,70 +61,80 @@ export function enterHeadless(argv: string[]): string[] {
 	return argv.filter(arg => arg !== "--headless");
 }
 
-/** Byte sink: the stand-in TUI renders through `requestRender` below, never through a terminal. */
-class SinkTerminal implements Terminal {
-	start(): void {}
-	stop(): void {}
-	async drainInput(): Promise<void> {}
-	write(): void {}
-	get columns(): number {
-		return CUSTOM_COLUMNS;
-	}
-	get rows(): number {
-		return CUSTOM_ROWS;
-	}
-	get kittyProtocolActive(): boolean {
-		return false;
-	}
-	get kittyEnableSequence(): string | null {
-		return null;
-	}
-	moveBy(): void {}
-	hideCursor(): void {}
-	showCursor(): void {}
-	clearLine(): void {}
-	clearFromCursor(): void {}
-	clearScreen(): void {}
-	setTitle(): void {}
-	setProgress(): void {}
-	onAppearanceChange(): void {}
-	refreshAppearance(): void {}
-	get appearance(): undefined {
-		return undefined;
-	}
-}
-
-/** The `tui` a custom component gets: a render request renders it for the host. */
-class HostTui extends TUI {
-	readonly #render: () => void;
-	#scheduled = false;
-
-	constructor(render: () => void) {
-		super(new SinkTerminal());
-		this.#render = render;
-	}
-
-	override requestRender(): void {
-		if (this.#scheduled) return;
-		this.#scheduled = true;
-		queueMicrotask(() => {
-			this.#scheduled = false;
-			this.#render();
+/**
+ * A node view as rows for the host: painted offline at the host's width, the host's keys decoded
+ * and offered to the root node (a custom view's root takes focus), and a repaint requested
+ * whenever a signal the paint reads changes. A rows view passes through unchanged.
+ * shortcut: the paint clock and focus stay at the root, so spinners stand still and focusable
+ * descendants (a picker, an input) never take the keys; give the view a real terminal backend
+ * when a host needs either.
+ */
+function nodeRows(output: ExtensionRender, ui: ExtensionUiHost): ExtensionRender {
+	if (isExtensionRows(output)) return output;
+	const root = isUiNode(output) ? output : new UiNode("col", { children: output });
+	const env = staticEnvironment(currentTheme(), { focus: root, now: Date.now() });
+	let disposed = false;
+	const disposeEffect = createRoot(dispose => {
+		effect(() => {
+			// A paint that throws draws an error row below instead of crashing the signal writer.
+			try {
+				renderBlock(root, ui.size().columns, { env });
+			} catch {}
+			if (!disposed) ui.requestRender();
 		});
-	}
+		return dispose;
+	});
+	return {
+		render: width => {
+			const theme = currentTheme();
+			if (env.theme() !== theme) env.setTheme(theme);
+			try {
+				return renderBlock(root, width, { env }).rows;
+			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
+				return [truncate(`extension render failed: ${message}`, width)];
+			}
+		},
+		handleInput: data => {
+			for (const event of decodeInput(data)) {
+				if (event.type === "key") bubbleKey([root], event.key);
+				else if (event.type === "paste") bubblePaste([root], event.paste);
+			}
+		},
+		dispose: () => {
+			if (disposed) return;
+			disposed = true;
+			disposeEffect();
+			root.dispose();
+		},
+	};
 }
 
-/** Show a custom component with the host as its only screen (`ExtensionUIContext.custom`). */
+/** Show a custom view with the host as its only screen (`ExtensionUIContext.custom`). */
 function showCustom<T>(factory: CustomFactory<T>, signal: AbortSignal | undefined): Promise<T> {
 	const { promise, resolve, reject } = Promise.withResolvers<T>();
-	let component: ExtensionUiComponent | undefined;
+	let view: ExtensionRows | undefined;
 	let closed = false;
-	const tui = new HostTui(() => component?.render(CUSTOM_COLUMNS));
+	let scheduled = false;
+	// The `ui` a custom view gets: a render request renders it for the host.
+	const ui: ExtensionUiHost = {
+		requestRender: () => {
+			if (scheduled) return;
+			scheduled = true;
+			queueMicrotask(() => {
+				scheduled = false;
+				view?.render(CUSTOM_COLUMNS);
+			});
+		},
+		size: () => ({ columns: CUSTOM_COLUMNS, rows: CUSTOM_ROWS }),
+		// There is no terminal to hand over; run inline.
+		suspend: run => run(),
+	};
 	const finish = (settle: () => void) => {
 		if (closed) return;
 		closed = true;
 		signal?.removeEventListener("abort", onAbort);
-		component?.dispose?.();
+		view?.dispose?.();
 		settle();
 	};
 	const onAbort = () => finish(() => reject(signal?.reason ?? new DOMException("Dialog aborted", "AbortError")));
@@ -124,14 +143,18 @@ function showCustom<T>(factory: CustomFactory<T>, signal: AbortSignal | undefine
 		return promise;
 	}
 	signal?.addEventListener("abort", onAbort, { once: true });
-	Promise.try(() => factory(tui, theme, KeybindingsManager.inMemory(), result => finish(() => resolve(result))))
+	Promise.try(() =>
+		factory(ui, currentExtensionTheme(), KeybindingsManager.inMemory(), result => finish(() => resolve(result))),
+	)
 		.then(created => {
+			// `nodeRows` (via the channel) has already turned a node view into rows.
+			const rows = isExtensionRows(created) ? created : undefined;
 			if (closed) {
-				created.dispose?.();
+				rows?.dispose?.();
 				return;
 			}
-			component = created;
-			tui.requestRender();
+			view = rows;
+			ui.requestRender();
 		})
 		.catch(err => finish(() => reject(err)));
 	return promise;
@@ -151,7 +174,8 @@ function hostUi(channel: HostChannel): ExtensionUIContext {
 			channel.dialog("askDialog", args, timedOut => (timedOut ? timedOutAskDialogResult(args[0]) : undefined)),
 		formDialog: (...args) => channel.dialog("formDialog", args, () => undefined),
 		approve: (...args) => channel.dialog("approve", args, () => "deny" as const),
-		custom: (factory, options) => channel.custom(factory, mirrored => showCustom(mirrored, options?.signal)),
+		custom: (factory, options) =>
+			channel.custom(factory, mirrored => showCustom(mirrored, options?.signal), nodeRows),
 		// There is no local editor to paste into.
 		pasteToEditor: text => presenter.setEditorText(text),
 		getEditorText: () => "",
@@ -163,15 +187,13 @@ function hostUi(channel: HostChannel): ExtensionUIContext {
 		setHeader: () => {},
 		addAutocompleteProvider: () => {},
 		get theme() {
-			return theme;
+			return currentExtensionTheme();
 		},
 		getAllThemes: async () => [],
 		getTheme: async () => undefined,
 		setTheme: async () => ({ success: false, error: "Theme switching is not supported in headless omp" }),
 		getToolsExpanded: () => false,
 		setToolsExpanded: () => {},
-		setEditorComponent: () => {},
-		getEditorComponent: () => undefined,
 	};
 }
 

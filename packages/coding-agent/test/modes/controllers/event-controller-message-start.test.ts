@@ -1,13 +1,15 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
-import type { AssistantMessage, DeveloperMessage, ImageContent, UserMessage } from "@oh-my-pi/pi-ai";
-import { ToolExecutionComponent, type ToolExecutionHandle } from "@oh-my-pi/pi-tui/chat/tool-execution";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
+import type { DeveloperMessage, ImageContent, UserMessage } from "@oh-my-pi/pi-ai";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { EventController } from "@oh-my-pi/pi-coding-agent/modes/controllers/event-controller";
 import type { PendingTool } from "@oh-my-pi/pi-coding-agent/modes/types";
 import type { CustomMessage } from "@oh-my-pi/pi-coding-agent/session/messages";
+import { isSettled } from "@oh-my-pi/pi-tui";
+import { recapBlock } from "../../../src/modes/controllers/event-blocks";
+import { initTheme } from "../../../src/ui/theme/service";
 import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { Component } from "@oh-my-pi/pi-tui";
-import { createInteractiveModeContext } from "../../helpers/interactive-mode-context";
+import { createInteractiveModeContext, renderTranscript } from "../../helpers/interactive-mode-context";
 import { assistantMessage, feed, useInteractiveMode } from "../../helpers/tcodingagen17";
 import { blockText } from "../../helpers/transcript-text";
 
@@ -76,127 +78,6 @@ describe("EventController message_start (user role)", () => {
 		expect(ctx.addMessageToChat).toHaveBeenCalledTimes(1);
 		expect(ctx.addMessageToChat).toHaveBeenCalledWith(event.message);
 		await pending;
-	});
-
-	it("attaches live passive context to the latest tool card without a message row", async () => {
-		resetSettingsForTest();
-		await Settings.init({ inMemory: true });
-		try {
-			const ctx = createInteractiveModeContext();
-			const controller = new EventController(ctx);
-			const toolCallId = "passive-context-live";
-			await controller.handleEvent({
-				type: "tool_execution_start",
-				toolCallId,
-				toolName: "bash",
-				args: { command: "printf done" },
-			} as Extract<AgentSessionEvent, { type: "tool_execution_start" }>);
-			await controller.handleEvent({
-				type: "tool_execution_end",
-				toolCallId,
-				toolName: "bash",
-				result: { content: [{ type: "text", text: "done" }] },
-				isError: false,
-			} as Extract<AgentSessionEvent, { type: "tool_execution_end" }>);
-			const context: DeveloperMessage = {
-				role: "developer",
-				content: [{ type: "text", text: "Treat this result as authoritative." }],
-				attribution: "agent",
-				passiveToolContext: true,
-				timestamp: Date.now(),
-			};
-
-			await controller.handleEvent({ type: "message_start", message: context });
-
-			const rendered = Bun.stripANSI(ctx.chatContainer.render(120).join("\n"));
-			expect(rendered).toContain("Context: Treat this result as authoritative.");
-			expect(ctx.addMessageToChat).not.toHaveBeenCalledWith(context);
-		} finally {
-			resetSettingsForTest();
-		}
-	});
-
-	it("does not attach live passive context across a non-tool message", async () => {
-		resetSettingsForTest();
-		await Settings.init({ inMemory: true });
-		try {
-			const ctx = createInteractiveModeContext();
-			const controller = new EventController(ctx);
-			const toolCallId = "passive-context-stale";
-			await controller.handleEvent({
-				type: "tool_execution_start",
-				toolCallId,
-				toolName: "bash",
-				args: { command: "printf done" },
-			} as Extract<AgentSessionEvent, { type: "tool_execution_start" }>);
-			await controller.handleEvent({
-				type: "tool_execution_end",
-				toolCallId,
-				toolName: "bash",
-				result: { content: [{ type: "text", text: "done" }] },
-				isError: false,
-			} as Extract<AgentSessionEvent, { type: "tool_execution_end" }>);
-			await controller.handleEvent({ type: "message_start", message: createUserMessage("steer") });
-
-			await controller.handleEvent({
-				type: "message_start",
-				message: {
-					role: "developer",
-					content: [{ type: "text", text: "orphaned context" }],
-					attribution: "agent",
-					passiveToolContext: true,
-					timestamp: Date.now(),
-				} satisfies DeveloperMessage,
-			});
-
-			expect(Bun.stripANSI(ctx.chatContainer.render(120).join("\n"))).not.toContain("Context:");
-		} finally {
-			resetSettingsForTest();
-		}
-	});
-
-	it("keeps each read-only batch's passive context on its own read card", async () => {
-		resetSettingsForTest();
-		await Settings.init({ inMemory: true });
-		try {
-			const ctx = createInteractiveModeContext();
-			const controller = new EventController(ctx);
-			const readBatch = async (toolCallId: string, path: string, guidance: string) => {
-				await controller.handleEvent({
-					type: "tool_execution_start",
-					toolCallId,
-					toolName: "read",
-					args: { path },
-				} as Extract<AgentSessionEvent, { type: "tool_execution_start" }>);
-				await controller.handleEvent({
-					type: "tool_execution_end",
-					toolCallId,
-					toolName: "read",
-					result: { content: [{ type: "text", text: "contents" }] },
-					isError: false,
-				} as Extract<AgentSessionEvent, { type: "tool_execution_end" }>);
-				await controller.handleEvent({
-					type: "message_start",
-					message: {
-						role: "developer",
-						content: [{ type: "text", text: guidance }],
-						attribution: "agent",
-						passiveToolContext: true,
-						timestamp: Date.now(),
-					} satisfies DeveloperMessage,
-				});
-			};
-
-			await readBatch("read-1", "src/a.ts", "first batch guidance");
-			await readBatch("read-2", "src/b.ts", "second batch guidance");
-
-			// Transcript replay gives each batch its own card; the live path must not overwrite the first.
-			const rendered = Bun.stripANSI(ctx.chatContainer.render(120).join("\n"));
-			expect(rendered).toContain("Context: first batch guidance");
-			expect(rendered).toContain("Context: second batch guidance");
-		} finally {
-			resetSettingsForTest();
-		}
 	});
 });
 
@@ -360,5 +241,130 @@ describe("EventController message_start (assistant role)", () => {
 			.filter(entry => entry?.kind === "tool" && entry.tool.call?.name === "todo");
 		expect(todoCards).toHaveLength(1);
 		controller.dispose();
+	});
+});
+
+// Fork cases: passive tool context attaches to the latest tool card. Ported from the
+// pre-v19.6.0 fork test (ctx.chatContainer.render -> renderTranscript helper).
+describe("EventController message_start (passive tool context)", () => {
+	it("attaches live passive context to the latest tool card without a message row", async () => {
+		resetSettingsForTest();
+		await Settings.init({ inMemory: true });
+		try {
+			const ctx = createInteractiveModeContext();
+			const controller = new EventController(ctx);
+			const toolCallId = "passive-context-live";
+			await controller.handleEvent({
+				type: "tool_execution_start",
+				toolCallId,
+				toolName: "bash",
+				args: { command: "printf done" },
+			} as Extract<AgentSessionEvent, { type: "tool_execution_start" }>);
+			await controller.handleEvent({
+				type: "tool_execution_end",
+				toolCallId,
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "done" }] },
+				isError: false,
+			} as Extract<AgentSessionEvent, { type: "tool_execution_end" }>);
+			const context: DeveloperMessage = {
+				role: "developer",
+				content: [{ type: "text", text: "Treat this result as authoritative." }],
+				attribution: "agent",
+				passiveToolContext: true,
+				timestamp: Date.now(),
+			};
+
+			await controller.handleEvent({ type: "message_start", message: context });
+
+			const rendered = renderTranscript(ctx, 120).join("\n");
+			expect(rendered).toContain("Context: Treat this result as authoritative.");
+			expect(ctx.addMessageToChat).not.toHaveBeenCalledWith(context);
+		} finally {
+			resetSettingsForTest();
+		}
+	});
+
+	it("does not attach live passive context across a non-tool message", async () => {
+		resetSettingsForTest();
+		await Settings.init({ inMemory: true });
+		try {
+			const ctx = createInteractiveModeContext();
+			const controller = new EventController(ctx);
+			const toolCallId = "passive-context-stale";
+			await controller.handleEvent({
+				type: "tool_execution_start",
+				toolCallId,
+				toolName: "bash",
+				args: { command: "printf done" },
+			} as Extract<AgentSessionEvent, { type: "tool_execution_start" }>);
+			await controller.handleEvent({
+				type: "tool_execution_end",
+				toolCallId,
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "done" }] },
+				isError: false,
+			} as Extract<AgentSessionEvent, { type: "tool_execution_end" }>);
+			await controller.handleEvent({ type: "message_start", message: userMessage("steer") });
+
+			await controller.handleEvent({
+				type: "message_start",
+				message: {
+					role: "developer",
+					content: [{ type: "text", text: "orphaned context" }],
+					attribution: "agent",
+					passiveToolContext: true,
+					timestamp: Date.now(),
+				} satisfies DeveloperMessage,
+			});
+
+			expect(renderTranscript(ctx, 120).join("\n")).not.toContain("Context:");
+		} finally {
+			resetSettingsForTest();
+		}
+	});
+
+	it("keeps each read-only batch's passive context on its own read card", async () => {
+		resetSettingsForTest();
+		await Settings.init({ inMemory: true });
+		try {
+			const ctx = createInteractiveModeContext();
+			const controller = new EventController(ctx);
+			const readBatch = async (toolCallId: string, path: string, guidance: string) => {
+				await controller.handleEvent({
+					type: "tool_execution_start",
+					toolCallId,
+					toolName: "read",
+					args: { path },
+				} as Extract<AgentSessionEvent, { type: "tool_execution_start" }>);
+				await controller.handleEvent({
+					type: "tool_execution_end",
+					toolCallId,
+					toolName: "read",
+					result: { content: [{ type: "text", text: "contents" }] },
+					isError: false,
+				} as Extract<AgentSessionEvent, { type: "tool_execution_end" }>);
+				await controller.handleEvent({
+					type: "message_start",
+					message: {
+						role: "developer",
+						content: [{ type: "text", text: guidance }],
+						attribution: "agent",
+						passiveToolContext: true,
+						timestamp: Date.now(),
+					} satisfies DeveloperMessage,
+				});
+			};
+
+			await readBatch("read-1", "src/a.ts", "first batch guidance");
+			await readBatch("read-2", "src/b.ts", "second batch guidance");
+
+			// Transcript replay gives each batch its own card; the live path must not overwrite the first.
+			const rendered = renderTranscript(ctx, 120).join("\n");
+			expect(rendered).toContain("Context: first batch guidance");
+			expect(rendered).toContain("Context: second batch guidance");
+		} finally {
+			resetSettingsForTest();
+		}
 	});
 });

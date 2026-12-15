@@ -42,8 +42,7 @@ import { getEnabledPlugins, resolvePluginExtensionPaths } from "../plugins/loade
 
 import { resolvePath, withHostGuard } from "../utils";
 import { registerExtensionRequestIdentity, runWithExtensionRequestIdentity } from "./request-identity";
-import type { ComposerShapeDefinition } from "@oh-my-pi/pi-tui/overlays/composer-shape-registry";
-import { notifyTranscriptPresentersChanged } from "@oh-my-pi/pi-tui/chat/transcript-presentation";
+import { notifyTranscriptPresentersChanged } from "../../session/transcript/transcript-presentation";
 import type {
 	AssistantTextRenderer,
 	AssistantThinkingRenderer,

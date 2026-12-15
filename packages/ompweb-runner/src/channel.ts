@@ -18,8 +18,8 @@
  *                                                     notify{message, notifyType}, setStatus{statusKey, statusText},
  *                                                     setWidget{widgetKey, widgetLines, widgetPlacement},
  *                                                     setTitle{title}, set_editor_text{text}, setWorkingMessage{message},
- *                                                     custom{id, lines, closed?} (a custom component's rendered lines)
- *   host → omp   {t:"ui_input", id, data}             keyboard input for custom component `id`
+ *                                                     custom{id, lines, closed?} (a custom view's rendered lines)
+ *   host → omp   {t:"ui_input", id, data}             keyboard input for custom view `id`
  *
  * Other frames come from the command groups (`commands/*.ts`), `events.ts` and `headless.ts`.
  * The transcript before `hello` is the session file; the host reads it.
@@ -28,15 +28,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type {
+	ExtensionCustomFactory,
+	ExtensionRender,
+	ExtensionRows,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
-	ExtensionUiComponent,
-	KeybindingsManager,
+	ExtensionUiHost,
 } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import type { TUI } from "@oh-my-pi/pi-tui";
-import type { Theme } from "@oh-my-pi/pi-tui/theme";
+import { isUiNode } from "@oh-my-pi/pi-tui/node";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { commands, frames } from "./commands";
 import { watchSubagents } from "./commands/agents";
@@ -78,12 +79,20 @@ type Presenter = Pick<
 	"notify" | "setStatus" | "setWidget" | "setTitle" | "setEditorText" | "setWorkingMessage"
 >;
 
-export type CustomFactory<T> = (
-	tui: TUI,
-	theme: Theme,
-	keybindings: KeybindingsManager,
-	done: (result: T) => void,
-) => ExtensionUiComponent | Promise<ExtensionUiComponent>;
+/** A custom view's factory, as `ExtensionUIContext.custom` takes it. */
+export type CustomFactory<T> = ExtensionCustomFactory<T>;
+
+/** Whether a custom view's output is the rows escape hatch (and not pi-tui nodes). */
+export function isExtensionRows(value: unknown): value is ExtensionRows {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		!Array.isArray(value) &&
+		!isUiNode(value) &&
+		"render" in value &&
+		typeof value.render === "function"
+	);
+}
 
 interface PendingDialog {
 	method: DialogMethod;
@@ -463,16 +472,24 @@ export class HostChannel {
 	}
 
 	/**
-	 * Run a custom component through `show` (the TUI's, or the headless stand-in), mirroring its
-	 * rendered lines to the host and the host's keys to it.
+	 * Run a custom view through `show` (the TUI's, or the headless stand-in), mirroring its
+	 * rendered lines to the host and the host's keys to it. Only a rows view has lines to mirror;
+	 * a node view passes through to `show` unmirrored (the TUI draws it natively) unless `adapt`
+	 * turns it into rows first, as the headless stand-in does.
 	 */
-	custom<T>(factory: CustomFactory<T>, show: (factory: CustomFactory<T>) => Promise<T>): Promise<T> {
+	custom<T>(
+		factory: CustomFactory<T>,
+		show: (factory: CustomFactory<T>) => Promise<T>,
+		adapt?: (output: ExtensionRender, ui: ExtensionUiHost) => ExtensionRender,
+	): Promise<T> {
 		const id = this.#nextUiId++;
 		let last: string | undefined;
-		return show(async (tui, theme, keybindings, done) => {
-			const component = await factory(tui, theme, keybindings, done);
-			const render = component.render.bind(component);
-			component.render = width => {
+		return show(async (ui, theme, keybindings, done) => {
+			const output = await factory(ui, theme, keybindings, done);
+			const view = adapt ? adapt(output, ui) : output;
+			if (!isExtensionRows(view)) return view;
+			const render = view.render.bind(view);
+			view.render = width => {
 				const lines = render(width);
 				const key = lines.join("\n");
 				if (key !== last) {
@@ -482,10 +499,10 @@ export class HostChannel {
 				return lines;
 			};
 			this.#customInput.set(id, data => {
-				component.handleInput?.(data);
-				tui.requestRender();
+				view.handleInput?.(data);
+				ui.requestRender();
 			});
-			return component;
+			return view;
 		}).finally(() => {
 			this.#customInput.delete(id);
 			if (last !== undefined) this.#send({ t: "ui", method: "custom", id, lines: [], closed: true });
