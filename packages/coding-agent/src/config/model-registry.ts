@@ -3141,6 +3141,15 @@ export class ModelRegistry {
 		const discoverableProviders: DiscoveryProviderConfig[] = [];
 		setConfiguredProviderIcons(this.#modelsConfigFile.path(), value.providerIcons ?? {});
 		setFallbackProviderImageBudget(value.fallbackImageCountBudget);
+		// Skipped entries stay an error, so it reaches the user where a rejected file's does;
+		// the entries that passed still load.
+		const skipped = skippedModelsConfigEntries(value);
+		let skippedError: ConfigError | undefined;
+		if (skipped.length > 0) {
+			const err = new Error(skipped.join("\n"));
+			const stage = SKIPPED_MODELS_CONFIG_ENTRIES_STAGE;
+			skippedError = new ConfigError(this.#modelsConfigFile.id, undefined, { err, stage });
+		}
 		const providerEntries = Object.entries(value.providers ?? {});
 		const configuredProviders = new Set(Object.keys(value.providers ?? {}));
 		for (const [providerName, providerConfig] of providerEntries) {
@@ -3255,15 +3264,6 @@ export class ModelRegistry {
 			if (commandConfigs.size > 0) this.#commandConfigsByProvider.set(providerName, commandConfigs);
 		}
 
-		// Skipped entries stay an error, so it reaches the user where a rejected file's does;
-		// the entries that passed still load.
-		const skipped = skippedModelsConfigEntries(value);
-		let skippedError: ConfigError | undefined;
-		if (skipped.length > 0) {
-			const err = new Error(skipped.join("\n"));
-			const stage = SKIPPED_MODELS_CONFIG_ENTRIES_STAGE;
-			skippedError = new ConfigError(this.#modelsConfigFile.id, undefined, { err, stage });
-		}
 		return {
 			models: this.#parseModels(value),
 			overrides,

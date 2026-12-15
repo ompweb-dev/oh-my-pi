@@ -499,9 +499,20 @@ export function validateModelsConfigProviders(config: ModelsConfig): void {
 	}
 }
 
+/** Stage marking a load error that skipped invalid entries instead of rejecting the file. */
+export const SKIPPED_MODELS_CONFIG_ENTRIES_STAGE = "SkippedEntries(models)";
+
+/**
+ * Drop invalid entries from a loaded models config in place and return one
+ * message per skipped entry; the entries that passed still load. This is
+ * what a models.yml load does instead of rejecting the whole file for one
+ * bad provider, model, or override.
+ */
+export function skippedModelsConfigEntries(config: ModelsConfig): string[] {
+	return dropInvalidModelsConfigEntries(config);
+}
+
 export const ModelsConfigFile = new ConfigFile<ModelsConfig>("models", {
 	kind: "deferred",
 	resolve: getModelsConfigSchema,
-})
-	.withNormalization("models", normalizeModelsConfig)
-	.withValidation("models", validateModelsConfigProviders);
+}).withNormalization("models", normalizeModelsConfig);
