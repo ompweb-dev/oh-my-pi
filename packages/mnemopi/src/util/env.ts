@@ -1,6 +1,7 @@
 export type Env = Record<string, string | undefined>;
 
 const TRUE_VALUES: Record<string, true> = { "1": true, true: true, yes: true, on: true };
+const FALSE_VALUES: Record<string, true> = { "0": true, false: true, no: true, off: true };
 
 export function envString(name: string, defaultValue = "", env: Env = process.env): string {
 	const value = env[name];
@@ -31,4 +32,22 @@ export function envFloat(name: string, defaultValue: number, env: Env = process.
 	if (!raw) return defaultValue;
 	const value = Number.parseFloat(raw);
 	return Number.isFinite(value) ? value : defaultValue;
+}
+
+/**
+ * Boolean env gate: a boolean word wins (`1/true/yes/on` → true,
+ * `0/false/no/off` → false); unset, blank, or malformed → `defaultValue`.
+ */
+export function envBool(name: string, defaultValue: boolean, env: Env = process.env): boolean {
+	const value = env[name]?.trim().toLowerCase();
+	if (!value) return defaultValue;
+	if (TRUE_VALUES[value] === true) return true;
+	if (FALSE_VALUES[value] === true) return false;
+	return defaultValue;
+}
+
+/** True only when `name` holds a boolean false word (`0/false/no/off`); unset means enabled. */
+export function envDisabled(name: string, env: Env = process.env): boolean {
+	const value = env[name]?.trim().toLowerCase();
+	return value !== undefined && FALSE_VALUES[value] === true;
 }

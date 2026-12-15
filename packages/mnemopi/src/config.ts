@@ -1,9 +1,9 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Env, envFloat, envInt, envOptionalString, envString } from "./util/env";
+import { type Env, envBool, envDisabled, envFloat, envInt, envOptionalString, envString } from "./util/env";
 
 export type { Env };
-export { envFloat, envInt, envOptionalString, envString };
+export { envBool, envDisabled, envFloat, envInt, envOptionalString, envString };
 
 export const DEFAULT_DATA_DIR = join(homedir(), ".hermes", "mnemopi", "data");
 export const DEFAULT_DB_FILENAME = "mnemopi.db";
