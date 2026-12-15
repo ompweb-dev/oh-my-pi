@@ -429,6 +429,15 @@ interface PublishTarget {
 function npmCommand(): string[] {
 	const npm = Bun.which("npm");
 	if (!npm) throw new Error("npm is not on PATH");
+	// The fork pack job puts a shell-script stand-in for npm first on PATH
+	// (.github/scripts/fake-npm); it must run through its own shebang, not
+	// under Node. Real npm is a JS file with a node shebang.
+	try {
+		const head = fsSync.readFileSync(npm, "utf8").slice(0, 128);
+		if (head.startsWith("#!") && !head.includes("node")) return [npm];
+	} catch {
+		// Unreadable npm: fall through to the Node.js route and let it fail there.
+	}
 	const pinned = Bun.env.OMP_NPM_NODE;
 	if (pinned) return [pinned, npm];
 	// The fork workflow does not export OMP_NPM_NODE. Fall back to the first
