@@ -63,7 +63,6 @@ import {
 	runWithExtensionRequestIdentity,
 } from "./request-identity";
 import type { ComposerShapeDefinition } from "@oh-my-pi/pi-tui/overlays/composer-shape-registry";
-import { extensionLinkClicksAvailable } from "@oh-my-pi/pi-tui/render/extension-links";
 import { sanitizeDisplayLine } from "../inventory/display-text";
 import type { TodoApplyOutcome, TodoPhase } from "../../tools/details/todo";
 import { extensionLinkClicksAvailable } from "./link-clicks";
