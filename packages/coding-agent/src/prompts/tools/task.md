@@ -75,9 +75,9 @@ BLOCKING agents return inline.
 - `isolated`: worktree; successful changes apply to parent.
 {% else %}
 - `isolated`: worktree; changes retained, not applied.
-{{/if}}
-{{/if}}
-{{#if actualEffortEnabled}}- `actualEffort`: exact level `minimal`…`max`; overrides `effort` and the agent's selector, including an explicit `:level`; a level-tagged mention agent ignores it.{{/if}}
+{% endif %}
+{% endif %}
+{% if actualEffortEnabled %}- `actualEffort`: exact level `minimal`…`max`; overrides `effort` and the agent's selector, including an explicit `:level`; a level-tagged mention agent ignores it.{% endif %}
 
 Shared edits need one integration owner; give each task its files{% if not batchEnabled %} and interfaces{% endif %}.
 Tasks NEVER run full builds or whole test suites mid-flight; you run those once at the join. A check scoped to the task's own files that finishes in seconds is fine.

@@ -1,4 +1,4 @@
 Based on recalled memories:
 
-{{#each items}}- {{content}}
-{{/each}}
+{% for item in items %}- {{ item.content }}
+{% endfor %}
