@@ -48,10 +48,12 @@ import {
 	automaticThinkingLevel,
 	clampAutoThinkingEffort,
 	clampThinkingLevelToCeiling,
+	effortCeilingFor,
 	modelSupportsEffortCeiling,
 	resolveProvisionalAutoLevel,
 	resolveThinkingLevelForModel,
 	shouldDisableReasoning,
+	takesPerMessageEffort,
 	type ThinkingLevelCeiling,
 	toReasoningEffort,
 } from "../thinking/levels";
@@ -192,7 +194,7 @@ export class ModelControls {
 
 	/** The ceiling for the active model. */
 	get #ceiling(): Effort | undefined {
-		return this.#thinkingLevelCeiling?.(this.#model);
+		return effortCeilingFor(this.#thinkingLevelCeiling, this.#model);
 	}
 
 	/** Effective metadata-clamped thinking level applied to the agent. */
@@ -212,13 +214,13 @@ export class ModelControls {
 	 * skip such a model, and {@link setModel}/{@link setModelTemporary}/model cycling refuse it.
 	 */
 	fitsEffortCeiling(model: Model): boolean {
-		const ceiling = this.#thinkingLevelCeiling?.(model);
+		const ceiling = effortCeilingFor(this.#thinkingLevelCeiling, model);
 		return ceiling === undefined || modelSupportsEffortCeiling(model, ceiling);
 	}
 
 	/** @throws RangeError naming the ceiling setting when `model` fails {@link fitsEffortCeiling}. */
 	#assertFitsEffortCeiling(model: Model): void {
-		const ceiling = this.#thinkingLevelCeiling?.(model);
+		const ceiling = effortCeilingFor(this.#thinkingLevelCeiling, model);
 		if (ceiling !== undefined) assertModelSupportsEffortCeiling(model, ceiling, this.#thinkingLevelCeilingSetting);
 	}
 
@@ -396,7 +398,7 @@ export class ModelControls {
 		const disabled = disabledProviderIds(settings);
 		const models = modelRegistry.getAvailable().filter(model => {
 			if (disabled.has(model.provider) || (offline && model.provider !== provider)) return false;
-			const ceiling = this.thinkingLevelCeilingFor(model);
+			const ceiling = effortCeilingFor(this.#thinkingLevelCeiling, model);
 			return ceiling === undefined || modelSupportsEffortCeiling(model, ceiling);
 		});
 		const lookup = { getAvailable: () => models };

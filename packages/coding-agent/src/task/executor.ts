@@ -119,6 +119,7 @@ import { truncateTail } from "../tools/streaming-output";
 import {
 	AUTO_THINKING,
 	assertModelFitsTaskEffortCeiling,
+	assertModelSupportsEffortCeiling,
 	clampThinkingLevelToCeiling,
 	effortCeilingFor,
 	prewalkWouldBeNoop,
@@ -3472,6 +3473,15 @@ async function driveSessionToResult(
 		}
 	};
 
+	/**
+	 * Send a synthetic notice turn (pending-jobs reminder / async-pending notice) and
+	 * wait for it to settle, as the yield ladder's reminders do.
+	 */
+	const sendNotice = async (text: string, label: string): Promise<void> => {
+		await dispatchPrompt(text, { attribution: "agent", synthetic: true }, label);
+		await awaitAbortable(session.waitForIdle());
+	};
+
 	// Yields before this index belong to earlier steps (or an earlier turn).
 	let stepYieldStart = recordedYields(monitor.progress).length;
 	try {
@@ -4532,6 +4542,8 @@ export function observeSubagentRun(session: AgentSession, options: ObserveSubage
 		softRequestBudgetNotice: false,
 		maxRuntimeMs: 0,
 		completionProbe: false,
+		// Observation only: no `yield` tool is driven here; the report is the last report turn.
+		structured: false,
 	});
 	emitSubagentStarted(options, agent, { id, detached: true, sessionFile, index: 0 });
 	monitor.setActiveSession(session);

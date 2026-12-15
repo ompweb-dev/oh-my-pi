@@ -4,12 +4,15 @@ import {
 	type AgentTurnEndContext,
 	createToolScopedAbortReason,
 } from "@oh-my-pi/pi-agent-core";
+import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { RepeatedToolCallDetection } from "@oh-my-pi/pi-ai/utils/tool-call-loop-guard";
 import { logger, prompt } from "@oh-my-pi/pi-utils";
 import type { Settings } from "../config/settings";
+import geminiToolReminderTemplate from "../prompts/system/gemini-tool-reminder.md" with { type: "text" };
 import streamingEditRecoveryTemplate from "../prompts/system/streaming-edit-recovery.md" with { type: "text" };
 import type { CustomMessage } from "./messages";
 import type { SessionManager } from "./session-manager";
+import { cfgModelLoopGuardEnabled, cfgModelLoopGuardToolCallReminder } from "./settings";
 import { SettingsToolCallLoopGuard } from "./settings-tool-call-loop-guard";
 import {
 	renderToolCallLoopRedirect,
@@ -23,6 +26,10 @@ import { cfgEditStreamingAbort } from "../edit/settings";
 /** Abort reason (and aborted-message `errorMessage`) for a failed streamed edit preview. */
 const STREAMING_EDIT_ABORT_REASON = "Streaming edit preview failed";
 const STREAMING_EDIT_RECOVERY_TYPE = "streaming-edit-recovery";
+/** Abort reason for a Gemini planning-header runaway interrupt. */
+const GEMINI_HEADER_INTERRUPT_REASON = "Gemini planning-header runaway";
+/** Custom-message type of the tool-call reminder that follows that interrupt. */
+const GEMINI_TOOL_REMINDER_TYPE = "gemini-tool-reminder";
 /**
  * Recovery continuations allowed per user prompt. Each failed preview spends
  * one; when the budget is spent the guard stops and warns instead of looping
@@ -43,6 +50,7 @@ export interface StreamGuardsHost {
 	agent: TurnlessAgent;
 	settings: Settings;
 	sessionManager: SessionManager;
+	model(): Model | undefined;
 	isDisposed(): boolean;
 	promptGeneration(): number;
 	/** Monotonic per-prompt counter; changes on each user/agent prompt start. */

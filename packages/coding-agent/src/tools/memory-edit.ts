@@ -56,7 +56,7 @@ export class MemoryEditTool implements AgentTool<typeof memoryEditSchema> {
 			if (!state) {
 				throw new Error("Mnemopi backend is not initialised for this session.");
 			}
-			result = state.editScopedMemory(params.op, params.id, options);
+			result = await state.editScopedMemory(params.op, params.id, options);
 		}
 		const location = result.bank ? ` in bank ${result.bank}${result.store ? ` (${result.store})` : ""}` : "";
 		const text =

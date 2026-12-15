@@ -39,7 +39,7 @@ import { customSessionStorage } from "../session/session-storage";
 import { collectSubSessions } from "../session/sub-sessions";
 import type { EventBus } from "../utils/event-bus";
 import { runSubagentFollowUpTurn, softRequestBudgetFor } from "./executor";
-import { persistedAgentDefinition, persistedAgentName, resolveSpawner } from "./persisted-revive";
+import { persistedAgentDefinition, persistedAgentName } from "./persisted-revive";
 import { readStepProgress } from "./steps";
 import { formatTaskResultSummary } from "./result-summary";
 import { cfgTaskMaxRuntimeMs } from "./settings";
@@ -172,44 +172,7 @@ async function findRevivals(session: AgentSession): Promise<Revival[]> {
 			logger.debug("Interrupted subagent cannot be revived; not restored", { id });
 			continue;
 		}
-		const sessionFileOfRef = ref.sessionFile;
-		const agentName = persistedAgentName(ref.displayName, init);
-		const steps = readStepProgress(sub.entries);
-		manager.register(
-			"task",
-			id,
-			async ({ signal }) => {
-				// `subagent_stop` reports the persisted definition and the session that spawned this child.
-				const spawner = await resolveSpawner(registry, session, ref, sub.header?.parentSession);
-				const result = await runSubagentFollowUpTurn({
-					id,
-					agent: persistedAgentDefinition(ref.displayName, init),
-					agentType: persistedAgentName(ref.displayName, init),
-					parentSessionId: spawner.sessionId,
-					parentSessionFile: spawner.sessionFile,
-					message: init.task,
-					restore: true,
-					steps,
-					workPoolYieldItems: init.workPoolYieldItems,
-					outputSchema: init.outputSchema,
-					outputSchemaMode: init.outputSchemaMode,
-					signal,
-					eventBus: options.eventBus,
-					subagentEventBus: options.subagentEventBus,
-					artifactsDir: path.dirname(sessionFileOfRef),
-					maxRuntimeMs: cfgTaskMaxRuntimeMs.get(session.settings),
-					...softRequestBudgetFor(agentName, session.settings),
-				});
-				const text = formatTaskResultSummary(result, { totalDurationMs: result.durationMs });
-				const structuredOutput = result.structuredOutput;
-				if (result.aborted || result.exitCode !== 0 || result.error !== undefined) {
-					throw new AsyncJobError(text, structuredOutput);
-				}
-				return structuredOutput ? { text, structured: structuredOutput } : text;
-			},
-			{ id, agentId: id, ownerId: ref.parentId },
-		);
-		restored.push(id);
+		revivals.push({ id, ref, sessionFile: ref.sessionFile, init, entries: sub.entries });
 	}
 	return revivals;
 }

@@ -54,7 +54,7 @@ import {
 	resolveAuthBrokerConfig,
 	resolveEffectiveSettings,
 } from "../session/auth-broker-config";
-import { GATEWAY_MODEL_KINDS, runAuthGatewayStdio } from "./auth-gateway-stdio";
+import { gatewayServableModels, runAuthGatewayStdio } from "./auth-gateway-stdio";
 import { untilShutdownSignal } from "./shutdown-signal";
 import { generateToken, printTokenFile, readTokenFile, writeTokenFile } from "./token-file";
 

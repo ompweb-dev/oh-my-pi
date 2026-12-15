@@ -1,5 +1,5 @@
 import { type } from "@oh-my-pi/omptype";
-import type { Usage } from "@oh-my-pi/pi-ai";
+import type { Effort, Usage } from "@oh-my-pi/pi-ai";
 import type { AgentProgress as WireAgentProgress } from "@oh-my-pi/pi-wire";
 import type { HandedOffJob } from "../session/agent-session-types";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
@@ -90,6 +90,8 @@ export interface TaskItem {
 	solutionSpace?: string;
 	/** Per-spawn thinking effort: lowest/middle/highest level the resolved model supports. Overrides the agent's default selector (e.g. `auto`). */
 	effort?: "lo" | "med" | "hi";
+	/** Exact thinking level requested for this spawn (`task.enableActualEffort`); overrides `effort`. */
+	actualEffort?: Effort;
 	/** Caller-provided output schema; its presence overrides the selected agent's schema. */
 	outputSchema?: unknown;
 	/** Validation behavior for a caller-provided or inherited output schema. */
@@ -121,6 +123,8 @@ export interface TaskParams {
 	solutionSpace?: string;
 	/** Per-spawn thinking effort (flat form): lowest/middle/highest level the resolved model supports. */
 	effort?: "lo" | "med" | "hi";
+	/** Exact thinking level requested for the flat-form spawn; see {@link TaskItem.actualEffort}. */
+	actualEffort?: Effort;
 	/** Caller-provided output schema; its presence overrides the selected agent's schema. */
 	outputSchema?: unknown;
 	/** Validation behavior for a caller-provided or inherited output schema. */

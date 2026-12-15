@@ -16,7 +16,6 @@ import type {
 	TextContent,
 	TSchema,
 } from "@oh-my-pi/pi-ai";
-import { isBuiltinComposerStyle, type KeyId } from "@oh-my-pi/pi-tui";
 import { hasFsCode, isEacces, isEnoent, logger, resolveEquivalentPathAsync } from "@oh-my-pi/pi-utils";
 import { type ExtensionModule, extensionModuleCapability } from "../../capability/extension-module";
 import { type Hook, hookCapability } from "../../capability/hook";
@@ -28,7 +27,9 @@ import { dropExcludedPaths, excludedItemFilter, type ResourceExclusions } from "
 import type { ExecOptions } from "../../exec/exec";
 import { execCommand } from "../../exec/exec";
 import { getCodingAgentApi } from "../host-api";
+import type { KeyId } from "../../config/keybindings/key-id";
 import type { SendUserMessageOptions } from "../../session/agent-session";
+import { type ComposerShape, isBuiltinComposerShape } from "../../ui/styles/composer/shapes";
 import type { CustomMessagePayload } from "../../session/messages";
 import type { FileDeleteFallbackHandler, FileWriteFallbackHandler } from "../../tools/file-write-fallback";
 import { isFilesystemSourcePath } from "../../tools/path-utils";
@@ -317,7 +318,7 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 			handler: RegisteredCommand["handler"];
 		},
 	): void {
-		this.extension.commands.set(name, { name, ...options, extensionPath: this.extension.path });
+		this.#extension.commands.set(name, { name, ...options, extensionPath: this.#extension.path });
 	}
 
 	setLabel(label: string): void {
@@ -414,7 +415,23 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 		if (isBuiltinComposerShape(id)) {
 			throw new Error(`Cannot replace built-in composer shape "${id}"`);
 		}
-		this.#extension.composerShapes.set(id, definition);
+		this.#extension.composerShapes.set(id, shape);
+	}
+
+	registerTodoBackend(definition: TodoBackendDefinition): void {
+		const id = definition.id;
+		if (typeof id !== "string" || !TODO_BACKEND_ID_PATTERN.test(id)) {
+			throw new TypeError(
+				`Todo backend id must match ${TODO_BACKEND_ID_PATTERN} (letters, digits, ".", "_" and "-")`,
+			);
+		}
+		if (id === NATIVE_TODO_BACKEND) {
+			throw new Error(`Cannot replace the built-in todo backend "${NATIVE_TODO_BACKEND}"`);
+		}
+		if (typeof definition.replace !== "function") {
+			throw new TypeError(`Todo backend "${id}" must implement replace()`);
+		}
+		(this.#extension.todoBackends ??= new Map()).set(id, definition);
 	}
 
 	getFlag(name: string): boolean | string | undefined {

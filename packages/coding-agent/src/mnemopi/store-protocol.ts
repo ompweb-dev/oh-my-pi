@@ -76,6 +76,8 @@ export type MnemopiBankProtocol = {
 	forget: RpcMethod<[id: string], boolean>;
 	invalidate: RpcMethod<[id: string, replacementId: string | null], boolean>;
 	recallEnhanced: RpcMethod<[query: string, limit: number, options: MnemopiRecallOptions], RecallResult[]>;
+	/** Decodes the vectors recall will read into the bank's cache; no abort signal crosses the link. */
+	warmRecallCache: RpcMethod<[options: RecallFacadeOptions], void>;
 	embedQuery: RpcMethod<[query: string], number[] | null>;
 	formatContext: RpcMethod<[results: readonly RecallResult[], format: "bullet" | "json"], string>;
 	getStats: RpcMethod<[], MemoryFacadeStats>;

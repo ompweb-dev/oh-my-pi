@@ -30,7 +30,13 @@ import {
 	validateAgentSkillFrontmatter,
 } from "./agent-plugin-format";
 import { resolveContainedPath } from "./contained-path";
-import { compareSkillOrder, createSourceMeta, listClaudePluginRoots, readPluginProvenance } from "./helpers";
+import {
+	compareSkillOrder,
+	createSourceMeta,
+	listClaudePluginRoots,
+	mergeLoadResults,
+	readPluginProvenance,
+} from "./helpers";
 import { activeResourceExclusions, listOmpExtensionRoots } from "./omp-extension-roots";
 
 const PROVIDER_ID = "agent-plugins";

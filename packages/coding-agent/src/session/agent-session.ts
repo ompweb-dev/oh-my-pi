@@ -218,7 +218,7 @@ import { createExtensionModelQuery } from "../extensibility/extensions/model-api
 import { resolveStopContinuationText } from "../extensibility/extensions/stop-continuation";
 import type { CompactOptions, ContextUsage } from "../extensibility/extensions/types";
 import type { CustomCommandContext } from "../extensibility/custom-commands/types";
-import { SkillDescriptionCatalog } from "../extensibility/skill-descriptions";
+import { SkillDescriptionStore } from "../extensibility/skill-descriptions";
 import { SkillDiagnosticController } from "../extensibility/skill-diagnostic-controller";
 import { createNoOpUIContext } from "../extensibility/extensions/noop-ui-context";
 import { renderSkillDescriptions } from "../extensibility/skill-descriptions";
@@ -306,6 +306,7 @@ import { flushSharpshooterExtraction } from "../sharpshooter/extract";
 import { toolReadsSkillUris } from "../system-prompt";
 import {
 	AUTO_THINKING,
+	effortCeilingFor,
 	parseConfiguredThinkingLevel,
 	shouldDisableReasoning,
 	toReasoningEffort,
@@ -1655,7 +1656,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#getEvalPreludes: (() => readonly EvalPreludeDefinition[]) | undefined;
 	#reconcileBrowserMcpFilter: AgentSessionConfig["reconcileBrowserMcpFilter"];
 	#setMcpServerInstructionsSource: AgentSessionConfig["setMcpServerInstructionsSource"];
-	#skillDescriptions: SkillDescriptionCatalog;
+	#skillDescriptions: SkillDescriptionStore;
 	#skillDiagnosticController: SkillDiagnosticController | undefined;
 	#mcpNamespaces: MCPEvalNamespaceCatalog | undefined;
 	#promptSkillsSource: readonly Skill[] | undefined;
@@ -2413,13 +2414,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					this.#ircWakesAwaitingCompaction--;
 					this.#notifyWakeState();
 				});
-			return;
+			return false;
 		}
 		// A `subagent_stop` pass holds the session until its verdict is published:
 		// every wake, the parent's included, waits for a turn of its own.
 		if (!this.#turnGate.tryAdmit(this.#ircWakeClaim)) {
 			this.#irc.queueDeferredWake(wakeRecords);
-			return;
+			return false;
 		}
 		const records = this.#parkHeldPeerWakes(wakeRecords);
 		if (records.length === 0) return false;
@@ -2862,10 +2863,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			agent: this.agent,
 			sessionManager: this.sessionManager,
 			settings: this.settings,
-			modelRegistry: this.#modelRegistry,
 			model: () => this.model,
-			sessionId: () => this.sessionId,
-			costGate: () => this.#costGate,
 			configuredThinkingLevel: () => this.configuredThinkingLevel(),
 			restoreThinkingLevel: level => this.#models.restoreThinkingLevel(level),
 			resolveDefaultPrewalk: () => this.#resolveDefaultPrewalk(),
@@ -2902,6 +2900,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			emitNotice: (level, message, source) => this.emitNotice(level, message, source),
 			setModelTemporary: (model, thinkingLevel, isCurrent) =>
 				this.#models.setModelTemporary(model, thinkingLevel, { prewalk: true }, "automatic", isCurrent),
+			setThinkingLevel: level => this.#models.setThinkingLevel(level),
 			modelFitsEffortCeiling: model => this.#models.fitsEffortCeiling(model),
 			setActiveToolsByName: names => this.setActiveToolsByName(names),
 			// Like a gating setting change, best-effort; an exact host-provided tool list stays as built.
@@ -3064,7 +3063,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			thinkingLevel: () => this.thinkingLevel,
 			configuredThinkingLevel: () => this.configuredThinkingLevel(),
 			setThinkingLevel: level => this.#models.setThinkingLevel(level),
-			thinkingLevelCeiling: model => this.#models.thinkingLevelCeiling?.(model),
+			thinkingLevelCeiling: model => effortCeilingFor(this.#models.thinkingLevelCeiling, model),
 			modelFitsEffortCeiling: model => this.#models.fitsEffortCeiling(model),
 			clampAutoThinkingToCeiling: () => this.#models.clampAutoThinkingToCeiling(),
 			modelFallbackDisabled: () => this.#disableModelFallback,
@@ -3544,7 +3543,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			agent: this.agent,
 			sessionManager: this.sessionManager,
 			settings: this.settings,
+			modelRegistry: this.#modelRegistry,
 			model: () => this.model,
+			sessionId: () => this.sessionId,
+			costGate: () => this.#costGate,
 			localProtocolOptions: () => this.#localProtocolOptions(),
 			imageDescriptions: config.imageDescriptions,
 			transformContext: (messages, signal) => this.#transformContext(messages, signal),
@@ -3560,6 +3562,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			agent: this.agent,
 			settings: this.settings,
 			sessionManager: this.sessionManager,
+			model: () => this.model,
 			isDisposed: () => this.#isDisposed,
 			promptGeneration: () => this.#promptGeneration,
 			promptSequence: () => this.#promptSequence,
@@ -11854,7 +11857,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			/** Called as a hold hands this prompt back, for the caller to put back what it took for the prompt. */
 			onHandedBack?: () => void;
 		},
-	): Promise<boolean> {
+	): Promise<boolean | CostCapRefusal> {
 		// Returns false when the prompt was dropped before reaching the agent —
 		// every pre-dispatch bail (generation bump from abort, disposal, usage
 		// preflight denial) exits silently, and prompt() uses the outcome to hand
@@ -12079,7 +12082,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				const hint = this.#autoParallel.apply(plan);
 				if (hint) messages.push(hint);
 			}
-			const prewalkDecision = autoPrewalk ? await autoPrewalk : undefined;
+			const prewalkDecision = autoPrewalk ? await autoPrewalk.decision : undefined;
 			if (autoPrewalk && this.#promptGeneration !== generation) {
 				return false;
 			}
@@ -12309,7 +12312,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (!command) return undefined;
 		onRouted?.();
 
-		const ctx = this.#extensionRunner.createCommandContext(command.extensionPath);
+		const ctx = extensionRunner.createCommandContext(command.extensionPath);
 
 		try {
 			await extensionRunner.runCommandCallback(command, () =>
@@ -12527,7 +12530,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		attribution: MessageAttribution = "user",
 	): { text: string; prependMessages: CustomMessage[] } {
 		if (attribution !== "user") return { text, prependMessages: [] };
-		const expandedText = this.#modelMentions.expandMentions(text);
+		const expandedText = richTextToLlmText(this.#authorizeMentions(this.#parseUserAtoms(text), this.sessionId), {
+			obfuscator: this.#obfuscator,
+		});
 		const sessionAgentNotice = this.#takeQueuedSessionAgentNotice(expandedText, mode);
 		return { text: expandedText, prependMessages: sessionAgentNotice ? [sessionAgentNotice] : [] };
 	}
@@ -13310,7 +13315,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	#queueHiddenNextTurnMessage(message: CustomMessage, triggerTurn: boolean): void {
-		this.#pendingNextTurnMessages.push(message);
+		this.#pushPendingNextTurnMessage(message);
 		if (triggerTurn) this.#scheduleHiddenNextTurn();
 	}
 
@@ -13518,6 +13523,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// Captured before the normalization await below — see #sessionGeneration's doc comment.
 		const sessionGeneration = this.#sessionGeneration;
 		const promptGeneration = this.#promptGeneration;
+		// A user-invoked skill steered into a running turn carries the steering
+		// envelope in its details, like a steered typed prompt (messages.ts).
+		const skillSteering =
+			deliverAs === "steer" && message.customType === SKILL_PROMPT_MESSAGE_TYPE && message.attribution === "user";
 		const details =
 			options?.queueChipText !== undefined || skillSteering
 				? ({
@@ -13916,7 +13925,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					return;
 				}
 				// Render (which authorizes model mentions in the args) only once the send is still current.
-				const built = this.renderUserSkillPrompt(loaded.skill, invocation, loaded.body);
+				const built = await this.renderUserSkillPrompt(loaded.skill, invocation, loaded.body);
 				if (options?.attribution === "agent") {
 					// The skill custom message is user-invoked by definition; an agent-attributed send
 					// stays a plain user-role message, like every other sendUserMessage path.

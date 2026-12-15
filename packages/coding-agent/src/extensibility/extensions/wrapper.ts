@@ -611,34 +611,14 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				);
 			}
 
-			const uiContext = this.runner.getUIContext();
-			const safetyAppendix =
-				pendingSafetyChecks.length > 0 ? ["Provider safety checks:", ...safetyCheckLines(pendingSafetyChecks)] : [];
-			let approved: boolean;
-			try {
-				context?.onApprovalPrompt?.();
-				// The call's signal closes the prompt: aborting the turn (Esc, a session switch) must not
-				// wait on an approval the user can no longer see or answer.
-				const answer = await this.runner.runWithExtensionIdentity(this.#extensionOwner, () =>
-					untilAborted(signal, () =>
-						requestApproval(uiContext, this.tool, resolvedArgs, {
-							reason: approvalCheck.reason,
-							appendix: safetyAppendix,
-							sessionSubject: sessionScope?.subject,
-							grants: cacheTargets,
-							signal,
-						}),
-					),
-				);
-				approved = answer !== "deny";
-				if (answer === "session" && sessionScope) this.runner.grantSessionApproval(sessionScope.key);
-				if (typeof answer === "object" && approvalGrants) {
-					recordApprovalGrant(this.tool, resolvedArgs, approvalGrants, resolved.tier, answer);
-				}
-			} catch (err) {
-				await emitApprovalResolved(false, err instanceof Error ? err.message : "approval aborted");
+			// The broker already prompted (or an extension answered) and reported the
+			// resolution; apply its answer here.
+			const answer = outcome.answer;
+			if (answer === "deny") {
 				cancelPreflight();
-				throw new Error(`Tool call denied by ${by === "extension" ? "extension" : "user"}: ${this.tool.name}`);
+				throw new Error(
+					`Tool call denied by ${outcome.by === "extension" ? "extension" : "user"}: ${this.tool.name}`,
+				);
 			}
 			if (answer === "session" && sessionScope) this.runner.grantSessionApproval(sessionScope.key);
 			if (typeof answer === "object" && approvalGrants) {

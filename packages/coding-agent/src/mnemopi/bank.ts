@@ -12,6 +12,7 @@
 import type {
 	MemoryFacadeStats,
 	MnemopiOptions,
+	RecallFacadeOptions,
 	RecallResult,
 	RememberFacadeOptions,
 	RememberInput,
@@ -41,6 +42,7 @@ class RemoteMnemopiBank extends remoteClass<MnemopiBankProtocol>()({
 	forget: "call",
 	invalidate: "call",
 	recallEnhanced: "call",
+	warmRecallCache: "call",
 	embedQuery: "call",
 	formatContext: "call",
 	getStats: "call",
@@ -194,6 +196,27 @@ export class MnemopiBank {
 
 	recallEnhanced(query: string, limit: number, options: MnemopiRecallOptions = {}): Promise<RecallResult[]> {
 		return this.#run(bank => bank.recallEnhanced(query, limit, options));
+	}
+
+	/**
+	 * Decodes the vectors recall will read into the bank's cache, on the store worker.
+	 * `signal` only stops this side waiting: no abort crosses the link, so a warmup
+	 * already running on the worker finishes in the background.
+	 */
+	async warmRecallCache(options: RecallFacadeOptions = {}, signal?: AbortSignal): Promise<void> {
+		if (signal?.aborted) return;
+		const warming = this.#run(bank => bank.warmRecallCache(options));
+		// An abort below stops waiting; the worker-side warmup's late failure must not surface unhandled.
+		void warming.catch(() => {});
+		if (!signal) return warming;
+		const { promise: aborted, resolve } = Promise.withResolvers<void>();
+		const onAbort = () => resolve();
+		signal.addEventListener("abort", onAbort, { once: true });
+		try {
+			await Promise.race([warming, aborted]);
+		} finally {
+			signal.removeEventListener("abort", onAbort);
+		}
 	}
 
 	/** The query vector recall would derive; null when embeddings are off or failed. */

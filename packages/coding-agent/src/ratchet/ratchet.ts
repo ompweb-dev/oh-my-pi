@@ -14,7 +14,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { calculateUsageCost } from "@oh-my-pi/pi-catalog/models";
 import type { ModelCost, Usage } from "@oh-my-pi/pi-catalog/types";
-import { isEnoent, isRecord, mulberry32 } from "@oh-my-pi/pi-utils";
+import { isEnoent, isRecord, mulberry32, pathExists } from "@oh-my-pi/pi-utils";
 
 export const RATCHET_ROOT = path.join(".omp", "ratchet");
 export const RATCHET_STAGES = ["inputs", "grader", "plan"] as const;

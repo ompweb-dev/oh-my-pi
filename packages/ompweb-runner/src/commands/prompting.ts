@@ -213,7 +213,7 @@ function dispatchInput(ctx: CommandContext, input: UserInput): Promise<InputOutc
 				// Read the skill before answering so a missing SKILL.md fails the command itself.
 				const loaded = await loadSkillPrompt(skill, session);
 				if (!isCurrent()) return "cancelled";
-				const built = session.renderUserSkillPrompt(loaded.skill, parsed, loaded.body);
+				const built = await session.renderUserSkillPrompt(loaded.skill, parsed, loaded.body);
 				const content = images?.length
 					? [{ type: "text" as const, text: built.message }, ...images]
 					: built.message;

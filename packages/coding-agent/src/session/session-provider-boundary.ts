@@ -8,6 +8,7 @@ import type {
 	Message,
 	Model,
 	SimpleStreamOptions,
+	TextContent,
 	UserContentBlock,
 } from "@oh-my-pi/pi-ai";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";

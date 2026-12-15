@@ -135,16 +135,15 @@ export function resolveResourceAnalysisModel(
 // ---------------------------------------------------------------------------------------------
 
 const SYSTEM_PROMPT = prompt.render(systemTemplate);
-// `compile`, not `render`: render's formatter would trim and merge whitespace inside file contents, and
-// the model is asked to quote those files verbatim.
-const renderRequest = prompt.compile(requestTemplate);
+// `prompt.render` keeps interpolated value lines verbatim (only blank lines at a
+// block value's edges drop), so file contents stay quotable line for line.
 
 function buildPrompt(snapshots: readonly ResourceSnapshot[]): string {
 	const body = snapshots.flatMap(snapshot => snapshot.files.map(file => file.content)).join("\n");
 	let nonce: string;
 	do nonce = crypto.randomUUID().replaceAll("-", "");
 	while (body.includes(nonce));
-	return renderRequest({
+	return prompt.render(requestTemplate, {
 		count: snapshots.length,
 		kind: snapshots[0]!.candidate.kind,
 		nonce,

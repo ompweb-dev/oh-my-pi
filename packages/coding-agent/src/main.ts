@@ -94,6 +94,8 @@ import {
 import type { MCPManager } from "./mcp";
 import { cfgMcpAllowedServers } from "./mcp/settings";
 import type { InteractiveMode } from "./modes/interactive-mode";
+import type { PrintModeOptions } from "./modes/print-mode";
+import type { RpcModeOptions } from "./modes/rpc/rpc-mode";
 import { offerForeignConfigMigration, pendingForeignConfigMigration } from "./modes/foreign-config-migration";
 import { formatSessionContinuationNotice } from "./modes/persistence-failure";
 import { claimRpcInput } from "./modes/rpc/rpc-input";
@@ -1915,7 +1917,7 @@ export async function runRootCommand(
 		const pipedInput = isProtocolMode ? undefined : await logger.time("readPipedInput", readPipedInput);
 		// Without a terminal on stdin the TUI cannot run: such a launch is always headless.
 		const autoPrint =
-			(pipedInput !== undefined || !stdinIsTerminal) &&
+			(pipedInput !== undefined || process.stdin.isTTY !== true) &&
 			!parsedArgs.print &&
 			parsedArgs.mode === undefined &&
 			sessionHost === undefined;

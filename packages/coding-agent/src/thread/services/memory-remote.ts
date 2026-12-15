@@ -20,7 +20,8 @@ import type {
 	MnemopiSessionStateApi,
 } from "../../mnemopi/state";
 import type { MnemosyneOssSessionStateApi, MnemosyneOssWorkerLike } from "../../mnemosyne-oss/state";
-import type { RemoteObject } from "../rpc";
+import type { RecallResult } from "@oh-my-pi/pi-mnemopi";
+import { remoteClass, type RemoteObject } from "../rpc";
 import type {
 	HindsightClientProtocol,
 	HindsightSessionStateProtocol,
@@ -134,16 +135,16 @@ export class RemoteMnemopiSessionState implements MnemopiSessionStateApi {
 		return this.#remote.callSync("getGlobalRetainTarget");
 	}
 
-	getScopedMemory(id: string): MnemopiScopedMemoryHit | null {
-		return this.#remote.callSync("getScopedMemory", id);
+	getScopedMemory(id: string): Promise<MnemopiScopedMemoryHit | null> {
+		return this.#remote.call("getScopedMemory", id);
 	}
 
 	editScopedMemory(
 		op: MnemopiMemoryEditOperation,
 		id: string,
 		options?: MnemopiMemoryEditOptions,
-	): MnemopiMemoryEditResult {
-		return this.#remote.callSync("editScopedMemory", op, id, options);
+	): Promise<MnemopiMemoryEditResult> {
+		return this.#remote.call("editScopedMemory", op, id, options);
 	}
 
 	collectScopedRecallResults(query: string): Promise<RecallResult[]> {
@@ -154,16 +155,23 @@ export class RemoteMnemopiSessionState implements MnemopiSessionStateApi {
 		return this.#remote.call("collectScopedRecallResults", query);
 	}
 
-	formatScopedRecallContext(results: readonly RecallResult[], format?: "bullet" | "json"): string | undefined {
-		return this.#remote.callSync("formatScopedRecallContext", results, format);
+	formatScopedRecallContext(
+		results: readonly RecallResult[],
+		format?: "bullet" | "json",
+	): Promise<string | undefined> {
+		return this.#remote.call("formatScopedRecallContext", results, format);
 	}
 
-	rememberScoped(memory: MnemopiRememberInput, options?: MnemopiRememberOptions, target?: MnemopiBankTarget): string {
-		return this.#remote.callSync("rememberScoped", memory, options, target);
+	rememberScoped(
+		memory: MnemopiRememberInput,
+		options?: MnemopiRememberOptions,
+		target?: MnemopiBankTarget,
+	): Promise<string> {
+		return this.#remote.call("rememberScoped", memory, options, target);
 	}
 
-	getScopedStats(): MnemopiBankStats[] {
-		return this.#remote.callSync("getScopedStats");
+	getScopedStats(): Promise<MnemopiBankStats[]> {
+		return this.#remote.call("getScopedStats");
 	}
 
 	consolidate(options?: MnemopiConsolidateOptions): Promise<void> {

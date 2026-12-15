@@ -1563,10 +1563,14 @@ export class AcpAgent implements Agent {
 		}
 	}
 
-	async #tryRunSkillCommand(record: ManagedSessionRecord, text: string): Promise<boolean> {
+	async #tryRunSkillCommand(
+		record: ManagedSessionRecord,
+		text: string,
+		images: AgentImageContent[],
+	): Promise<boolean> {
 		const invocation = resolveSkillInvocation(record.session, text);
 		if (!invocation) return false;
-		await dispatchSkillCommand(record.session, invocation);
+		await dispatchSkillCommand(record.session, invocation, { images });
 		return true;
 	}
 

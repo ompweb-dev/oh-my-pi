@@ -37,9 +37,10 @@
  *
  * Intended for CI. Mutates `package.json` in place — if you run this
  * locally, expect a dirty working tree and `git restore` after. Publishing
- * needs `OMP_NPM_NODE` (see `npmCommand`).
+ * prefers `OMP_NPM_NODE` (see `npmCommand`).
  */
 
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -423,14 +424,28 @@ interface PublishTarget {
  * publish body of the 141 MB linux-x64 leaf (v19.4.0). CI exports
  * setup-node's binary before `bun run` shadows it.
  *
- * @throws when `OMP_NPM_NODE` is unset or npm is not on PATH.
+ * @throws when no Node.js binary is available or npm is not on PATH.
  */
 function npmCommand(): string[] {
-	const node = Bun.env.OMP_NPM_NODE;
-	if (!node) throw new Error("OMP_NPM_NODE is unset; point it at the Node.js binary npm must run under");
 	const npm = Bun.which("npm");
 	if (!npm) throw new Error("npm is not on PATH");
-	return [node, npm];
+	const pinned = Bun.env.OMP_NPM_NODE;
+	if (pinned) return [pinned, npm];
+	// The fork workflow does not export OMP_NPM_NODE. Fall back to the first
+	// real Node.js on PATH, skipping Bun's `node` shim (a symlink into the
+	// bun binary), which is the OOM case the pin exists to avoid.
+	for (const dir of (Bun.env.PATH ?? "").split(path.delimiter)) {
+		if (!dir) continue;
+		const candidate = path.join(dir, "node");
+		try {
+			const real = fsSync.realpathSync(candidate);
+			if (path.basename(real).startsWith("bun")) continue;
+			return [candidate, npm];
+		} catch {
+			continue;
+		}
+	}
+	throw new Error("OMP_NPM_NODE is unset and no Node.js binary was found on PATH");
 }
 
 /**

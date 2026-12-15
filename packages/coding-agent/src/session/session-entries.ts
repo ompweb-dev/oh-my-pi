@@ -5,6 +5,7 @@ import type {
 } from "@oh-my-pi/pi-agent-core/compaction/entries";
 import type { IdleCompactionInfo } from "@oh-my-pi/pi-agent-core/compaction/idle";
 import type {
+	Effort,
 	ImageContent,
 	MessageAttribution,
 	ServiceTierByFamily,

@@ -347,6 +347,7 @@ import {
 	AUTO_THINKING,
 	assertModelSupportsEffortCeiling,
 	concreteThinkingLevel,
+	effortCeilingFor,
 	newSessionThinkingLevel,
 	parseConfiguredThinkingLevel,
 	parseThinkingLevel,
@@ -406,7 +407,7 @@ import { createBrowserPrelude } from "./tools/browser/host-prelude";
 import { isMCPToolName, normalizeToolNames, presentationOrder } from "./tools/builtin-names";
 import { createRatchetPrelude } from "./ratchet/prelude-definition";
 import { createArchivePrelude } from "./archive/prelude-definition";
-import { type AgentToolCaller, ToolContextStore } from "./tools/context";
+import { type AgentToolCaller, ToolContextStore, type ToolSecretBoundary } from "./tools/context";
 import { isIrcEnabled } from "./irc/messaging";
 import { imageGenTool } from "./tools/image-gen";
 import { isFindEnabled } from "./tools/jfind";
@@ -2124,6 +2125,18 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		extensionRoots?.configuredLevel ?? settings.extensionsSourceLevel(),
 		extensionRoots?.resourceExclusions ?? cfgUserResourceExclusions.get(settings),
 	);
+	// Provider, never a stored value: inherited child policy remains linked to
+	// the owning session, while top-level sessions materialize their own live
+	// settings on every discovery call.
+	const buildSessionExtensionRoots =
+		options.extensionRoots ??
+		((): EffectiveExtensionRoots => ({
+			explicit: options.additionalExtensionPaths ?? [],
+			mode: options.disableExtensionDiscovery ? "explicit-only" : "merge",
+			configured: cfgExtensions.get(settings),
+			configuredLevel: settings.extensionsSourceLevel(),
+			resourceExclusions: cfgUserResourceExclusions.get(settings),
+		}));
 	// Plugin LSP/DAP config reads the startup-preloaded roots synchronously; hide reviewed copies there too.
 	if (bindsProcessState) await applyExclusionsToPreloadedPluginRoots(cfgUserResourceExclusions.get(settings));
 
@@ -3302,18 +3315,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			if (event.type === "connecting" && event.serverNames.length === 0) return;
 			eventBus.emit(MCP_CONNECTION_STATUS_EVENT_CHANNEL, event);
 		};
-		// Provider, never a stored value: inherited child policy remains linked to
-		// the owning session, while top-level sessions materialize their own live
-		// settings on every discovery call.
-		const buildSessionExtensionRoots =
-			options.extensionRoots ??
-			((): EffectiveExtensionRoots => ({
-				explicit: options.additionalExtensionPaths ?? [],
-				mode: options.disableExtensionDiscovery ? "explicit-only" : "merge",
-				configured: cfgExtensions.get(settings),
-				configuredLevel: settings.extensionsSourceLevel(),
-				resourceExclusions: cfgUserResourceExclusions.get(settings),
-			}));
 		const mcpDiscoverOptions = {
 			onStatus: onMCPStatus,
 			startupTimeoutMs: cfgMcpStartupTimeoutMs.get(settings),
@@ -4222,7 +4223,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		}
 		// The startup model, resolved here even when the caller deferred it, must run under its
 		// ceiling: one whose lowest effort is above its cap would send above it, so startup fails.
-		const startupCeiling = model ? options.thinkingLevelCeiling?.(model) : undefined;
+		const startupCeiling = model ? effortCeilingFor(options.thinkingLevelCeiling, model) : undefined;
 		if (model && startupCeiling !== undefined) {
 			assertModelSupportsEffortCeiling(model, startupCeiling, options.thinkingLevelCeilingSetting);
 		}

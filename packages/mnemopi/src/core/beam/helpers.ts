@@ -3,9 +3,8 @@ import { logger, withLoopPhase } from "@oh-my-pi/pi-utils";
 import { sha256Hex16 } from "../../util/ids";
 import { currentEmbeddingModel, embed } from "../embeddings";
 import { getMnemopiRuntimeOptions, mnemopiDebugEnabled, withMnemopiRuntimeOptions } from "../runtime-options";
-import { buildExactVectorIndex, searchExactVectorIndex } from "../vector-index";
 import { forgetCachedEmbeddings } from "./embedding-cache";
-import type { BeamMemoryState, JsonValue, Metadata } from "./types";
+import type { BeamMemoryState } from "./types";
 
 export type Vector = number[];
 

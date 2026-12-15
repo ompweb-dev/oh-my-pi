@@ -252,6 +252,8 @@ export interface AgentSessionConfig {
 	thinkingLevelCeiling?: ThinkingLevelCeiling;
 	/** Setting {@link thinkingLevelCeiling} comes from (e.g. `task.maxActualEffort`), named when a model switch is refused for it. */
 	thinkingLevelCeilingSetting?: string;
+	/** Refuses a model the session may not dispatch to (e.g. outside a task spawn's operator grants); throws to refuse. */
+	assertDispatchModel?: (model: Model) => void;
 	/**
 	 * Disable retry fallback, context promotion and usage-aware fallback: the turn retries on, or fails
 	 * with, its own model instead. Startup model selection, and the return to the primary after a

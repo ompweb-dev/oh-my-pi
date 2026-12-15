@@ -126,6 +126,7 @@ import {
 import {
 	type AgentSessionHandle,
 	type AgentViewSession,
+	type AgentViewSessionManager,
 	isAgentViewSession,
 	isLocalAgentSession,
 } from "../session/agent-session-handle";
@@ -172,6 +173,7 @@ import {
 import { isMCPToolName } from "../tools/builtin-names";
 import type { LspStartupServerInfo } from "../tools";
 import { listPlanFiles, readPlanFile, resolvePlanFilePath } from "../plan-mode/plan-files";
+import { tryResolveCurrentRepo } from "../tools/gh-common";
 import { resolveToCwd } from "../tools/path-utils";
 import type { StreamFrameSource } from "../stream/paint-encoder";
 import { StreamPublisher } from "../stream/publisher";
@@ -806,6 +808,28 @@ type PlanPreModelState = {
 	thinkingLevel?: ConfiguredThinkingLevel;
 };
 
+/** One stretch of a session spent in a single cwd, for {@link InteractiveMode.proseGithubRepo}. */
+interface ProseGithubRepoSegment {
+	/** Message timestamp from which this cwd applies; `-Infinity` for the session's first known cwd. */
+	from: number;
+	cwd: string;
+	/** Resolved `owner/repo` for `cwd`; undefined until the lookup lands (or when there is none). */
+	repo: Signal<string | undefined>;
+}
+
+/** Per-view-session cwd timeline behind {@link InteractiveMode.proseGithubRepo}. */
+interface ProseGithubRepoState {
+	sessionId: string;
+	/** Leaf the entry segments were last rebuilt from; undefined before the first scan. */
+	leafId: string | null | undefined;
+	/** Segments from persisted assistant entries (each records the cwd it was written in). */
+	entrySegments: ProseGithubRepoSegment[];
+	/** Segments from live cwd observations, for stretches no reply has been persisted in yet. */
+	liveSegments: ProseGithubRepoSegment[];
+	/** One repo signal (and lookup) per cwd seen in this session. */
+	byCwd: Map<string, Signal<string | undefined>>;
+}
+
 export class InteractiveMode implements InteractiveModeContext {
 	#ownsStartedUi: boolean;
 	#ownsTerminalChrome = false;
@@ -926,6 +950,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#display.hideThinking.set(this.effectiveHideThinkingBlock);
 	}
 	#sessionsWithDisplayableThinkingContent = new WeakSet<AgentViewSession>();
+	/** Cwd timelines for {@link proseGithubRepo}, keyed by the viewed session's manager. */
+	readonly #proseGithubRepos = new WeakMap<AgentViewSessionManager, ProseGithubRepoState>();
 	get hasDisplayableThinkingContent(): boolean {
 		return this.#sessionsWithDisplayableThinkingContent.has(this.viewSession);
 	}
@@ -1561,6 +1587,66 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 	resolveAssistantMessageLinkHrefs(hrefs: readonly string[]): Promise<ReadonlyMap<string, string>> {
 		return resolveMarkdownLinkHrefs(hrefs, this.#linkResolveContext());
+	}
+	/**
+	 * The viewed session's GitHub repo (`owner/repo`) for bare `#N` prose refs, as of `at`
+	 * (a message timestamp; omitted means now). A reply binds to the repo of the cwd it was
+	 * written in: persisted assistant entries record that cwd, and live observations cover
+	 * the current stretch before any reply lands there. The returned accessor reads a
+	 * signal, so a block repaints when the lookup resolves; it stays undefined outside a
+	 * GitHub checkout. A resumed session (new session id on the same manager) starts a
+	 * fresh timeline, so its older replies bind to its own repo, not the previous one's.
+	 */
+	proseGithubRepo(at?: number): () => string | undefined {
+		const manager = this.viewSession.sessionManager;
+		const sessionId = manager.getSessionId();
+		let state = this.#proseGithubRepos.get(manager);
+		if (!state || state.sessionId !== sessionId) {
+			state = { sessionId, leafId: undefined, entrySegments: [], liveSegments: [], byCwd: new Map() };
+			this.#proseGithubRepos.set(manager, state);
+		}
+		const leafId = manager.getLeafId();
+		if (leafId !== state.leafId) {
+			state.leafId = leafId;
+			state.entrySegments = [];
+			for (const entry of manager.getBranch()) {
+				if (entry.type !== "message" || !entry.cwd || entry.message.role !== "assistant") continue;
+				if (state.entrySegments.at(-1)?.cwd === entry.cwd) continue;
+				state.entrySegments.push({
+					from: entry.message.timestamp,
+					cwd: entry.cwd,
+					repo: this.#proseGithubRepoSignal(state, entry.cwd),
+				});
+			}
+		}
+		const segments = [...state.entrySegments, ...state.liveSegments].sort((a, b) => a.from - b.from);
+		const cwd = manager.getCwd();
+		if (segments.at(-1)?.cwd !== cwd) {
+			const segment: ProseGithubRepoSegment = {
+				from: segments.length === 0 ? Number.NEGATIVE_INFINITY : Date.now(),
+				cwd,
+				repo: this.#proseGithubRepoSignal(state, cwd),
+			};
+			state.liveSegments.push(segment);
+			segments.push(segment);
+		}
+		const when = at ?? Date.now();
+		let chosen = segments[0]!;
+		for (const segment of segments) {
+			if (segment.from <= when) chosen = segment;
+		}
+		return () => chosen.repo();
+	}
+	/** The repo signal for `cwd`, starting its (memoized) lookup on first sight. */
+	#proseGithubRepoSignal(state: ProseGithubRepoState, cwd: string): Signal<string | undefined> {
+		let repo = state.byCwd.get(cwd);
+		if (!repo) {
+			repo = signal<string | undefined>(undefined);
+			state.byCwd.set(cwd, repo);
+			const target = repo;
+			void tryResolveCurrentRepo(cwd, undefined).then(resolved => target.set(resolved));
+		}
+		return repo;
 	}
 	#linkResolveContext(): ResolveContext {
 		const session = this.viewSession;

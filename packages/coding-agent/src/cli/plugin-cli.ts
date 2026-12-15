@@ -5,6 +5,7 @@
  */
 
 import * as path from "node:path";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { APP_NAME, getPluginsNodeModules, getProjectDir } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { resolveOrDefaultProjectRegistryPath } from "../discovery/helpers";

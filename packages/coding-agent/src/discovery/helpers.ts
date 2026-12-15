@@ -28,6 +28,7 @@ import {
 	SUB_AGENT_RULE_NAME,
 } from "../capability/rule";
 import type { Skill, SkillFrontmatter } from "../capability/skill";
+import type { CustomTool } from "../capability/tool";
 import type { LoadContext, LoadResult, SourceMeta, SourceProvenance } from "../capability/types";
 import { resolveClaudePaths } from "../config/claude-paths";
 import type { MCPRequestIdFormat } from "../mcp/types";
@@ -1193,7 +1194,9 @@ export function getExtensionNameFromPath(extensionPath: string): string {
  * Entry for an installed plugin (Claude Code `installed_plugins.json` format).
  */
 export interface ClaudePluginEntry {
-	scope?: "user" | "project";
+	scope?: "user" | "project" | "local";
+	/** Project directory a `project`/`local` install is bound to (Claude Code registry). */
+	projectPath?: string;
 	installPath: string;
 	version: string;
 	installedAt: string;
@@ -1227,7 +1230,7 @@ export interface ClaudePluginRoot {
 	/** Whether this is a user or project scope plugin */
 	scope: "user" | "project";
 	/** Registry or explicit CLI source that supplied this root. */
-	origin: "omp" | "plugin-dir";
+	origin: "omp" | "plugin-dir" | "claude";
 }
 
 /**
@@ -1491,17 +1494,91 @@ export function registerPluginCacheInvalidator(invalidator: () => void): void {
 	pluginCacheInvalidators.add(invalidator);
 }
 
+/** Canonical form of a Claude project path for equality checks; `null` when it cannot be resolved. */
+async function canonicalClaudeProjectPath(projectPath: string): Promise<string | null> {
+	const real = await realpathIfExists(projectPath);
+	return real === null ? null : normalizePathForComparison(real);
+}
+
+/**
+ * The project directory Claude Code binds `project`/`local` plugin installs to for
+ * `cwd`: the nearest ancestor holding `.claude/` or `.git`, never home or a shared
+ * temporary root; `cwd` itself when no ancestor qualifies.
+ */
+async function resolveActiveClaudeProjectPath(cwd: string | undefined): Promise<string | null> {
+	if (!cwd) return null;
+	const ceilings = getProjectDiscoveryCeilings();
+	let dir = path.resolve(cwd);
+	if (ceilings.has(normalizePathForComparison(dir))) return null;
+	for (;;) {
+		for (const marker of [".claude", ".git"]) {
+			try {
+				await fs.promises.stat(path.join(dir, marker));
+				return canonicalClaudeProjectPath(dir);
+			} catch {
+				// Marker absent here; keep walking up.
+			}
+		}
+		const parent = path.dirname(dir);
+		if (parent === dir || ceilings.has(normalizePathForComparison(parent))) break;
+		dir = parent;
+	}
+	return canonicalClaudeProjectPath(cwd);
+}
+
+/**
+ * Claude Code's `enabledPlugins` on/off switch, merged lowest precedence first:
+ * user settings, then project settings, then project local settings. A later
+ * file's boolean for a plugin id replaces an earlier one; non-boolean values
+ * and unreadable or malformed files contribute nothing.
+ */
+async function readEnabledPluginOverrides(
+	settingsPaths: readonly string[],
+): Promise<{ enabled: Map<string, boolean>; sources: string[] }> {
+	const enabled = new Map<string, boolean>();
+	const sources: string[] = [];
+	for (const settingsPath of settingsPaths) {
+		const content = await readFile(settingsPath);
+		if (!content) continue;
+		const parsed = tryParseJson<{ enabledPlugins?: unknown }>(content);
+		if (!parsed || typeof parsed.enabledPlugins !== "object" || parsed.enabledPlugins === null) continue;
+		let contributed = false;
+		for (const [pluginId, value] of Object.entries(parsed.enabledPlugins)) {
+			if (typeof value !== "boolean") continue;
+			enabled.set(pluginId, value);
+			contributed = true;
+		}
+		if (contributed) sources.push(settingsPath);
+	}
+	return { enabled, sources };
+}
+
 /** The registry files {@link listClaudePluginRoots} reads for `home` and `cwd`. */
 async function resolvePluginRegistryFiles(home: string, cwd: string | undefined) {
 	const ompRegistryPath = path.join(getPluginsDir(home), "installed_plugins.json");
-	const projectPath = cwd ? await resolveActiveProjectRegistryPath(cwd) : null;
+	const claudeConfigDir = resolveClaudePaths(home).configDir;
+	const claudeRegistryPath = path.join(claudeConfigDir, "plugins", "installed_plugins.json");
+	const [projectPath, activeClaudeProjectPath] = await Promise.all([
+		cwd ? resolveActiveProjectRegistryPath(cwd) : null,
+		resolveActiveClaudeProjectPath(cwd),
+	]);
 	const resolvedProjectPath =
 		projectPath && normalizePathForComparison(projectPath) !== normalizePathForComparison(ompRegistryPath)
 			? projectPath
 			: null;
-	const files = [ompRegistryPath];
+	// `enabledPlugins` sources, lowest precedence first. The project pair sits
+	// under the active project's `.claude/`; canonicalisation already resolved
+	// symlinks, so these name the same files Claude Code reads.
+	const settingsPaths = [path.join(claudeConfigDir, "settings.json")];
+	if (activeClaudeProjectPath) {
+		settingsPaths.push(
+			path.join(activeClaudeProjectPath, ".claude", "settings.json"),
+			path.join(activeClaudeProjectPath, ".claude", "settings.local.json"),
+		);
+	}
+	const files = [ompRegistryPath, claudeRegistryPath, ...settingsPaths];
 	if (resolvedProjectPath) files.push(resolvedProjectPath);
-	return { ompRegistryPath, resolvedProjectPath, files };
+	return { claudeConfigDir, ompRegistryPath, resolvedProjectPath, activeClaudeProjectPath, settingsPaths, files };
 }
 
 /**
@@ -1590,8 +1667,9 @@ export async function listClaudePluginRoots(
 
 /** {@link listClaudePluginRoots}; with `revalidate`, a cached result whose registry files changed is read again. */
 async function readPluginRoots(home: string, cwd: string | undefined, revalidate: boolean): Promise<PluginRootsResult> {
-	const { ompRegistryPath, resolvedProjectPath, files } = await resolvePluginRegistryFiles(home, cwd);
-	const cacheKey = `${ompRegistryPath}:${resolvedProjectPath ?? ""}`;
+	const { claudeConfigDir, ompRegistryPath, resolvedProjectPath, activeClaudeProjectPath, settingsPaths, files } =
+		await resolvePluginRegistryFiles(home, cwd);
+	const cacheKey = `${claudeConfigDir}:${ompRegistryPath}:${resolvedProjectPath ?? ""}:${activeClaudeProjectPath ?? ""}`;
 	const cached = pluginRootsCache.get(cacheKey);
 	if (cached) {
 		if (!revalidate || !(await isStaleRootsEntry(cached))) return cached.result;
@@ -1607,7 +1685,14 @@ async function readPluginRoots(home: string, cwd: string | undefined, revalidate
 	// Cache the in-flight promise so concurrent callers share one computation.
 	const result = (async () => {
 		await signatures;
-		const loaded = await loadClaudePluginRoots(ompRegistryPath, resolvedProjectPath);
+		const enabledOverrides = await readEnabledPluginOverrides(settingsPaths);
+		const loaded = await loadClaudePluginRoots({
+			claudeConfigDir,
+			ompRegistryPath,
+			resolvedProjectPath,
+			activeClaudeProjectPath,
+			enabledOverrides,
+		});
 		await recordRegisteredPluginRoots(loaded.roots);
 		return loaded;
 	})();

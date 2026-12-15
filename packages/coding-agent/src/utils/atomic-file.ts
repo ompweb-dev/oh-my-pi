@@ -1,6 +1,5 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as fsAsync from "node:fs/promises";
 import { hasFsCode, isEexist, isEnoent, logger, toError } from "@oh-my-pi/pi-utils";
 
 const RENAME_RETRY_BUDGET_MS = 2_000;
@@ -40,20 +39,6 @@ export interface AtomicWriteOptions {
 	mode?: number;
 	/** Runs once the sibling is durable and immediately before the rename; if it throws, nothing is published. */
 	beforePublish?: () => Promise<void>;
-}
-
-/**
- * Publish a staged sibling file atomically, preserving an existing destination
- * across Windows `EPERM`/`EEXIST` replacement failures.
- */
-export async function replaceFileAtomically(tempPath: string, targetPath: string): Promise<void> {
-	try {
-		await fs.promises.rename(tempPath, targetPath);
-		return;
-	} catch (error) {
-		if (!hasFsCode(error, "EPERM") && !isEexist(error)) throw error;
-		await replaceAfterWindowsRenameFailure(tempPath, targetPath, error);
-	}
 }
 
 async function replaceAfterWindowsRenameFailure(

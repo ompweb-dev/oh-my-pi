@@ -14,7 +14,7 @@ import type {
 import { resolveModelServiceTier, streamSimple } from "@oh-my-pi/pi-ai";
 import { replaceTabs, truncateToWidth } from "../utils/text-width";
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
-import { formatDuration, formatNumber, prompt } from "@oh-my-pi/pi-utils";
+import { formatDuration, formatNumber, mean, nearestRank, prompt } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { formatModelSelectorValue } from "../config/model-selector";
 import { formatModelStringWithRouting } from "../config/model-resolver";

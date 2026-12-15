@@ -59,6 +59,16 @@ async function allowedRoots(
 	return { roots: scopedRoots.filter((_, i) => flags[i]), warnings };
 }
 
+/** Load one capability surface from every allowed root, merging items and warnings in root order. */
+async function loadPerRoot<T>(
+	ctx: LoadContext,
+	load: (root: ClaudePluginRoot) => Promise<LoadResult<T>>,
+): Promise<LoadResult<T>> {
+	const { roots, warnings } = await allowedRoots(ctx, "other");
+	const results = await Promise.all(roots.map(load));
+	return mergeLoadResults([{ items: [], warnings }, ...results]);
+}
+
 interface ClaudePluginManifest {
 	skills?: string | string[];
 	"slash-commands"?: string | string[];
@@ -251,7 +261,11 @@ async function loadSkills(ctx: LoadContext): Promise<LoadResult<Skill>> {
 				readMarketplaceRootManifest(root),
 				readPluginProvenance(root.path),
 			]);
-			const { dirs: skillsDirs, warnings: resolveWarnings } = await resolvePluginDir(root, {
+			const {
+				dirs: skillsDirs,
+				declared,
+				warnings: resolveWarnings,
+			} = await resolvePluginDir(root, {
 				manifestKeys: ["skills"],
 				fallback: "skills",
 				includeFallback: true,

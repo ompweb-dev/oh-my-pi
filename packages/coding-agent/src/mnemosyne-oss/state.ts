@@ -289,7 +289,7 @@ export class MnemosyneOssSessionState {
 		if (!latest) return undefined;
 		const generation = ++this.#recallGeneration;
 		try {
-			const history = extractMessages(this.session.sessionManager);
+			const history = extractMessages(this.session.sessionManager.getEntries());
 			const query = truncateRecallQuery(
 				composeRecallQuery(latest, [...history, { role: "user", content: latest }], this.config.recallContextTurns),
 				latest,
@@ -345,7 +345,7 @@ export class MnemosyneOssSessionState {
 
 	async maybeRecallOnAgentStart(): Promise<void> {
 		if (this.aliasOf) return;
-		const messages = extractMessages(this.session.sessionManager);
+		const messages = extractMessages(this.session.sessionManager.getEntries());
 		const lastUser = messages.findLast(message => message.role === "user");
 		if (!lastUser) return;
 		const preparation = await this.beforeAgentStartPrompt(lastUser.content);
@@ -356,7 +356,7 @@ export class MnemosyneOssSessionState {
 	async maybeRetainOnAgentEnd(_messages: AgentMessage[]): Promise<void> {
 		if (!this.config.autoRetain || this.aliasOf) return;
 		await this.#queueRetention(async () => {
-			const messages = extractMessages(this.session.sessionManager);
+			const messages = extractMessages(this.session.sessionManager.getEntries());
 			const throughTurn = countUserTurns(messages);
 			if (throughTurn - this.lastRetainedTurn < this.config.retainEveryNTurns) return;
 			await this.retain(messages, throughTurn);
@@ -366,7 +366,7 @@ export class MnemosyneOssSessionState {
 	async forceRetainCurrentSession(): Promise<void> {
 		if (this.aliasOf) return;
 		await this.#queueRetention(async () => {
-			const messages = extractMessages(this.session.sessionManager);
+			const messages = extractMessages(this.session.sessionManager.getEntries());
 			await this.retain(messages, countUserTurns(messages));
 		});
 	}
@@ -417,7 +417,7 @@ export class MnemosyneOssSessionState {
 		primary.lastRecallSnippet = undefined;
 		primary.hasRecalledForFirstTurn = false;
 		// The cleared conversation counts as retained, so disposal or /memory enqueue never writes it back.
-		primary.lastRetainedTurn = countUserTurns(extractMessages(primary.session.sessionManager));
+		primary.lastRetainedTurn = countUserTurns(extractMessages(primary.session.sessionManager.getEntries()));
 		await persistRetentionCursor(primary.session, {
 			sessionId: primary.sessionId,
 			retainedThroughUserTurn: primary.lastRetainedTurn,

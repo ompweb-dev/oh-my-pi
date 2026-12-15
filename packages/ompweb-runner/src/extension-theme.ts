@@ -36,7 +36,7 @@ export function currentExtensionTheme(): ExtensionTheme {
 				return typeof value === "function" ? value.bind(target) : value;
 			},
 			has: (target, prop) => prop === "italic" || THEME_HELPERS.has(prop) || Reflect.has(target, prop),
-		}) as ExtensionTheme;
+		}) as unknown as ExtensionTheme;
 		facades.set(theme, facade);
 	}
 	return facade;

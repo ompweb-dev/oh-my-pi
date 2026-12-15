@@ -4151,6 +4151,8 @@ export class TurnRecovery {
 		prunedTerminalFailure?: AssistantMessage,
 		options?: {
 			onTurnAdmitted?: () => void;
+			/** False: answer from the failed tool results instead of replaying the calls. */
+			replayTools?: boolean;
 			workPoolYieldItems?: readonly WorkPoolYieldItem[];
 		},
 	): Promise<boolean> {
