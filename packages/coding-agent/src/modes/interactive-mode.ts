@@ -427,6 +427,7 @@ import {
 	cfgExtensionAssistantTextRenderers,
 	cfgExtensionHandlersModeControl,
 	cfgExtensionTranscriptPresenters,
+	cfgSkillsShowStartupDiagnostics,
 } from "../extensibility/settings";
 import { renderGuidedGoalInterview } from "../goals/guided-interview";
 import { cfgGoalContinuationModes, cfgGoalEnabled } from "../goals/settings";
@@ -525,6 +526,7 @@ import type { MessageFaceEnv } from "./interactive/messages";
 import { type DisplayFlags, TranscriptPresenter } from "./interactive/transcript";
 import { TranscriptReplica } from "./interactive/transcript-replica";
 import { WorkingRows } from "./interactive/working";
+import { summarizeSkillDiagnostics } from "./utils/skill-diagnostics";
 import { resolveComposerHint } from "./view-model/prompt/composer-hints";
 import { WordCompletionProvider } from "./view-model/prompt/word-completion";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
@@ -1472,6 +1474,8 @@ export class InteractiveMode implements InteractiveModeContext {
 	/** Kept so a live config-warning change can rebuild the header (#10048). */
 	#headerAfter: (() => JSXNode) | undefined;
 	#headerBlocks: TranscriptBlock[] = [];
+	/** Skill-discovery notice currently drawn in the header, so refreshes only redraw on change. */
+	#skillDiagnosticsNotice: string | undefined;
 	/** The theme load failure last warned about, so a repeated fallback does not warn again. */
 	#warnedThemeLoadError: string | undefined;
 	#planModePreviousToolPresentation: { enabled: string[]; mounted: string[]; registered: string[] } | undefined;
@@ -2824,9 +2828,12 @@ export class InteractiveMode implements InteractiveModeContext {
 			}),
 			cfgLiveUiSettings.listen(this.settings, (next, previous) => this.#applyUiSettingChanges(next, previous)),
 			cfgModelRoles.listen(this.settings, () => this.#reapplyPlanModeModelOnRoleChange()),
+			cfgSkillsShowStartupDiagnostics.listen(this.settings, () => this.#syncHeaderExtras()),
 			this.session.subscribeCommandMetadataChanged(() => {
 				this.#pendingSlashCommands = this.#buildPendingSlashCommands();
 				this.#rebuildSlashCommandAutocomplete(this.sessionManager.getCwd());
+				// Skill rediscovery notifies here after diagnostics are current.
+				if (this.#skillDiagnosticsNoticeMessage() !== this.#skillDiagnosticsNotice) this.#syncHeaderExtras();
 			}),
 			onThemeChange(change => {
 				this.composer.relabel();
@@ -7541,8 +7548,21 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 
 	/**
-	 * Redraw the header under the welcome card: config warnings (#10048) as warning notices, then the
-	 * startup changelog. Natively a notice keeps an empty chat's floating composer (it shows under it).
+	 * The startup skill-discovery notice for the session's current diagnostics, or `undefined` when
+	 * notices are disabled (`skills.showStartupDiagnostics`) or discovery is clean. Shown even under
+	 * `startup.quiet`: a conflict the user cannot see is a skill silently not loading.
+	 */
+	#skillDiagnosticsNoticeMessage(): string | undefined {
+		if (!cfgSkillsShowStartupDiagnostics.get(this.settings)) return undefined;
+		const summary = summarizeSkillDiagnostics(this.session.skillDiagnostics);
+		return summary.conflicts > 0 || summary.redundant > 0 ? summary.message : undefined;
+	}
+
+	/**
+	 * Redraw the header under the welcome card: config warnings (#10048) and the skill-discovery
+	 * notice as warning notices, then the startup changelog. Natively a notice keeps an empty
+	 * chat's floating composer (it shows under it). Header blocks live outside the transcript
+	 * entries, so the notice never reaches the model.
 	 */
 	#syncHeaderExtras(): void {
 		const transcript = this.shell.transcript;
@@ -7551,6 +7571,11 @@ export class InteractiveMode implements InteractiveModeContext {
 		const factories: (() => JSXNode)[] = this.session.configWarnings.map(
 			warning => () => jsx(NoticeLine, { tone: "warning", message: warning }),
 		);
+		this.#skillDiagnosticsNotice = this.#skillDiagnosticsNoticeMessage();
+		if (this.#skillDiagnosticsNotice !== undefined) {
+			const message = this.#skillDiagnosticsNotice;
+			factories.push(() => jsx(NoticeLine, { tone: "warning", message }));
+		}
 		if (this.#headerAfter) factories.push(this.#headerAfter);
 		if (factories.length === 0) return;
 		const blocks = transcript.blocks();

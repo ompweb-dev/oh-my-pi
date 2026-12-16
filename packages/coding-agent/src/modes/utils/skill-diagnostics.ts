@@ -9,6 +9,7 @@ export const SELECTION_REASONS: Record<SkillSelectionReason, string> = {
 export function summarizeSkillDiagnostics(diagnostics: readonly SkillDiagnostic[]): {
 	message: string;
 	conflicts: number;
+	redundant: number;
 } {
 	let conflicts = 0;
 	let redundant = 0;
@@ -19,5 +20,6 @@ export function summarizeSkillDiagnostics(diagnostics: readonly SkillDiagnostic[
 	return {
 		message: `Skill discovery: ${conflicts} conflicting name${conflicts === 1 ? "" : "s"}; ${redundant} redundant cop${redundant === 1 ? "y" : "ies"} deduplicated.`,
 		conflicts,
+		redundant,
 	};
 }
