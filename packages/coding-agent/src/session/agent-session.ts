@@ -12225,6 +12225,18 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 							this.#eval.flushPending();
 							this.#flushExcludedRows();
 							this.#ircAwaitingAssignment = false;
+							// A `subagent_stop` holder's continuation is the only prompt admitted under a
+							// hold, and a wake that arrived while handlers consulted must not fold into
+							// it: it parks for a turn of its own once the judged result is published
+							// (see {@link holdForStopPass}). `flushPending` would otherwise drain the
+							// idle delivery window into this turn, consuming the wake unanswered.
+							if (this.#turnGate.held) {
+								const wakes = this.#irc.drainIdleWakes();
+								if (wakes.length > 0) {
+									this.#irc.queueDeferredWake(wakes);
+									this.#turnGate.tryAdmit(this.#ircWakeClaim);
+								}
+							}
 							this.#irc.flushPending();
 						},
 					);
