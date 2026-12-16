@@ -616,7 +616,17 @@ async function main(): Promise<void> {
 	const version = await nativesPackageVersion();
 	for (const output of outputs) {
 		const absolute = path.isAbsolute(output) ? output : path.join(repoRoot, output);
-		const destPath = path.join(destDir, path.basename(output));
+		// The legacy linux-x64-modern CI job builds the same plain addon as
+		// linux-x64-baseline; installing it under the canonical name makes the
+		// two artifacts collide in downstream merge-multiple downloads, which
+		// nondeterministically keep one of two differently-built images (the
+		// loser segfaults on load in pack/smoke). Park it under a distinct
+		// name nothing loads; the baseline artifact is the canonical addon.
+		const destName =
+			options.targets.length === 1 && options.targets[0] === "linux-x64-modern"
+				? "pi_natives.linux-x64-modern.node"
+				: path.basename(output);
+		const destPath = path.join(destDir, destName);
 		const stamped = await installAddon(absolute, destPath, version, options.source !== undefined);
 		console.log(
 			stamped

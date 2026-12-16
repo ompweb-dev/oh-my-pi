@@ -296,7 +296,7 @@ function mockCreateAgentSession(session: AgentSession): void {
 	// after the executor reserved that id for the launch. Registering before
 	// `runSubprocess` instead makes the launch reservation refuse the spawn.
 	vi.spyOn(sdkModule, "createAgentSession").mockImplementation(async options => {
-		const id = options.agentId;
+		const id = options?.agentId;
 		if (id) registerRunning(id, session);
 		return {
 			session,
