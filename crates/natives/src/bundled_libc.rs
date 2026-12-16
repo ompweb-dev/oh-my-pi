@@ -34,6 +34,14 @@ c_math! {
 	atan(x: f64) -> f64;
 	atan2(y: f64, x: f64) -> f64;
 	atan2f(y: f32, x: f32) -> f32;
+	atanh(x: f64) -> f64;
+	atanhf(x: f32) -> f32;
+	cbrt(x: f64) -> f64;
+	cbrtf(x: f32) -> f32;
+	ceil(x: f64) -> f64;
+	ceilf(x: f32) -> f32;
+	copysign(x: f64, y: f64) -> f64;
+	copysignf(x: f32, y: f32) -> f32;
 	cos(x: f64) -> f64;
 	cosf(x: f32) -> f32;
 	cosh(x: f64) -> f64;
@@ -41,6 +49,18 @@ c_math! {
 	exp2(x: f64) -> f64;
 	expf(x: f32) -> f32;
 	expm1(x: f64) -> f64;
+	fabs(x: f64) -> f64;
+	fabsf(x: f32) -> f32;
+	floor(x: f64) -> f64;
+	floorf(x: f32) -> f32;
+	fma(x: f64, y: f64, z: f64) -> f64;
+	fmaf(x: f32, y: f32, z: f32) -> f32;
+	fmax(x: f64, y: f64) -> f64;
+	fmaxf(x: f32, y: f32) -> f32;
+	fmin(x: f64, y: f64) -> f64;
+	fminf(x: f32, y: f32) -> f32;
+	fmod(x: f64, y: f64) -> f64;
+	fmodf(x: f32, y: f32) -> f32;
 	hypot(x: f64, y: f64) -> f64;
 	hypotf(x: f32, y: f32) -> f32;
 	log(x: f64) -> f64;
@@ -49,15 +69,27 @@ c_math! {
 	log1p(x: f64) -> f64;
 	log2(x: f64) -> f64;
 	logf(x: f32) -> f32;
+	nearbyint(x: f64) -> f64;
+	nearbyintf(x: f32) -> f32;
 	pow(x: f64, y: f64) -> f64;
 	powf(x: f32, y: f32) -> f32;
+	remainder(x: f64, y: f64) -> f64;
+	remainderf(x: f32, y: f32) -> f32;
+	rint(x: f64) -> f64;
+	rintf(x: f32) -> f32;
+	round(x: f64) -> f64;
+	roundf(x: f32) -> f32;
 	sin(x: f64) -> f64;
 	sinf(x: f32) -> f32;
 	sinh(x: f64) -> f64;
+	sqrt(x: f64) -> f64;
+	sqrtf(x: f32) -> f32;
 	tan(x: f64) -> f64;
 	tanf(x: f32) -> f32;
 	tanh(x: f64) -> f64;
 	tanhf(x: f32) -> f32;
+	trunc(x: f64) -> f64;
+	truncf(x: f32) -> f32;
 }
 
 /// GNU `sincos`, which LLVM emits for a `sin` and a `cos` of the same value.
