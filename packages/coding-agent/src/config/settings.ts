@@ -2119,7 +2119,7 @@ export class Settings {
 	}
 
 	/**
-	 * Raw project settings layer (`.omp/config.yml`, `.omp/settings.json`),
+	 * Raw project settings layer (`.omp/config.yml`, `.omp/settings.json`, `.claude/settings.json`),
 	 * deep-cloned. Companion to {@link getGlobalSettings} for the legacy
 	 * pi `SettingsManager` shim's `getProjectSettings()`; an {@link overlay}
 	 * likewise reports its parent's layer under its own.
@@ -2156,7 +2156,8 @@ export class Settings {
 	/**
 	 * Provenance of the effective `extensions` array for extension-root
 	 * sub-discovery. `"project"` only when a project settings provider owns it
-	 * (`.omp/config.yml` or `.omp/settings.json`, both merged into the project
+	 * (`.omp/config.yml`, `.omp/settings.json`, or `.claude/settings.json`,
+	 * all merged into the project
 	 * layer) and no higher user-level layer (a `--config` overlay or a runtime
 	 * override) replaces it; otherwise `"user"`.
 	 * Callers pass this into {@link EffectiveExtensionRoots.configuredLevel} so
@@ -2997,6 +2998,11 @@ export class Settings {
 		const projectConfigPath = path.join(projectConfigDir, "config.yml");
 		invalidateCapabilityFsCache(projectConfigPath);
 		invalidateCapabilityFsCache(path.join(projectConfigDir, "settings.json"));
+		// The foreign project source may not have produced an item last read
+		// (missing or malformed), so it is not in `#projectSourcePaths` yet;
+		// invalidate it explicitly or a file that appears / turns malformed
+		// after startup would keep reading as its cached absence.
+		invalidateCapabilityFsCache(path.join(discoveryCwd, ".claude", "settings.json"));
 		for (const sourcePath of this.#projectSourcePaths) invalidateCapabilityFsCache(sourcePath);
 		let projectItems: SettingsCapabilityItem[] = [];
 		let rejectedWarnings: string[] | undefined;
@@ -4036,7 +4042,9 @@ export class Settings {
 				const selector = bundledSelector(provider, model => model.webSearchModel);
 				return selector ? [selector] : [];
 			};
-			const geminiSelectors = (model: string): string[] => [`google/${model}`];
+			// The legacy Gemini web tier ran over Antigravity first, then the
+			// plain Google transport; both carry the same wire model id.
+			const geminiSelectors = (model: string): string[] => [`google-antigravity/${model}`, `google/${model}`];
 			const webSelectors = (provider: string, geminiModel: string): string[] => {
 				switch (provider) {
 					case "gemini":
@@ -4101,13 +4109,22 @@ export class Settings {
 				openai: "openai",
 				"openai-codex": "openai-codex",
 				xai: "xai",
-				gemini: "google",
 				deepinfra: "deepinfra",
 			};
 			const imageSelector = (provider: string): string | undefined => {
-				// OpenRouter rows carry no gemini image-model swap (the gemini class
-				// binds to Google transports only), so its legacy target stays literal.
-				if (provider === "openrouter") return "openrouter/google/gemini-nano-banana-3";
+				// The legacy Gemini image tier was gemini-3-pro-image on every
+				// transport that carried it; the catalog's current `imageModel`
+				// swap (nano-banana) is a later default and must not rewrite a
+				// migrated preference. OpenRouter rows carry no swap either, so
+				// all three targets stay literal.
+				switch (provider) {
+					case "antigravity":
+						return "google-antigravity/gemini-3-pro-image";
+					case "openrouter":
+						return "openrouter/google/gemini-3-pro-image";
+					case "gemini":
+						return "google/gemini-3-pro-image";
+				}
 				const catalogProvider = legacyImageProviders[provider];
 				return catalogProvider ? bundledSelector(catalogProvider, model => model.imageModel) : undefined;
 			};
@@ -4124,10 +4141,14 @@ export class Settings {
 			}
 
 			const legacyTtsProvider = legacy(providerSettings, "tts", "providers.tts");
+			// DeepInfra's legacy speech default was Kokoro; the catalog's first
+			// DeepInfra TTS row is a newer model and must not rewrite it.
 			const speechSelector =
-				legacyTtsProvider === "local" || legacyTtsProvider === "xai" || legacyTtsProvider === "deepinfra"
-					? bundledSelector(legacyTtsProvider, model => (modelKind(model) === "tts" ? model.id : undefined))
-					: undefined;
+				legacyTtsProvider === "deepinfra"
+					? "deepinfra/hexgrad/Kokoro-82M"
+					: legacyTtsProvider === "local" || legacyTtsProvider === "xai"
+						? bundledSelector(legacyTtsProvider, model => (modelKind(model) === "tts" ? model.id : undefined))
+						: undefined;
 			if (speechSelector) setRoleChain("speech", [speechSelector]);
 
 			const legacySttModel = legacy(sttSettings, "modelName", "stt.modelName");

@@ -350,6 +350,12 @@ function usageLimitLabel(errorMessage: string, provider?: string, baseUrl?: stri
 
 export class EventController {
 	#lastReadGroup: PendingTool | undefined = undefined;
+	/**
+	 * The card/group of the most recently completed tool call: passive tool
+	 * context arriving next attaches to it. Any intervening non-tool message
+	 * (or a new tool start) orphans the context instead of attaching it stale.
+	 */
+	#lastCompletedTool: PendingTool | undefined = undefined;
 	/** Read groups closed to new reads whose block settles once their last pending read lands. */
 	#closedReadGroups = new Set<PendingTool>();
 	/** Edit-like cards still computing the diff preview an approval dialog waits for, by call id. */
@@ -726,6 +732,7 @@ export class EventController {
 
 	/** Forget the current turn's tool-call bookkeeping: timeline cards, streamed-call routing, and reply blocks. */
 	#clearTurnToolCalls(): void {
+		this.#lastCompletedTool = undefined;
 		this.#toolTimelineComponents.clear();
 		this.#streamedToolCallIdByIndex.clear();
 		this.#pendingStreamPreviews.clear();
@@ -1948,6 +1955,15 @@ export class EventController {
 
 	async #handleMessageStart(event: Extract<AgentSessionEvent, { type: "message_start" }>): Promise<void> {
 		this.#ensureWorkingLoaderWhileStreaming();
+		if (event.message.role === "developer" && event.message.passiveToolContext === true) {
+			// Passive context for the tool batch that just finished: a dim line on
+			// its last card, never a message row of its own. Closing the read group
+			// keeps the next read batch on its own card, as transcript replay does.
+			this.#lastCompletedTool?.attachPassiveContext?.(textContent(event.message.content, " "));
+			this.#resetReadGroup();
+			return;
+		}
+		this.#lastCompletedTool = undefined;
 		if (event.message.role === "hookMessage" || event.message.role === "custom") {
 			if (event.message.role === "custom" && !this.ctx.initialChatRendered && !this.ctx.viewSession.isStreaming) {
 				// Idle custom append while no transcript render has committed (e.g. a startup
@@ -2895,6 +2911,7 @@ export class EventController {
 
 	async #handleToolExecutionStart(event: Extract<AgentSessionEvent, { type: "tool_execution_start" }>): Promise<void> {
 		if (this.#retractedToolCallIds.has(event.toolCallId)) return;
+		this.#lastCompletedTool = undefined;
 		if (this.ctx.streaming || this.#pendingReply) {
 			const prior =
 				this.ctx.pendingTools.get(event.toolCallId) ?? this.#toolTimelineComponents.get(event.toolCallId);
@@ -3053,6 +3070,7 @@ export class EventController {
 		const read = event.toolName === "read" || this.#readToolCallArgs.has(event.toolCallId);
 		if (read) this.#inlineReadToolImages(event.toolCallId, event.result);
 		this.#applyToolCompletion(component, event);
+		this.#lastCompletedTool = component;
 		this.#forgetToolIntent(event.toolCallId);
 		if (read) this.clearReadToolCall(event.toolCallId);
 		// Mirrors the displacement bookkeeping in `#handleToolExecutionEnd`:
@@ -3193,6 +3211,10 @@ export class EventController {
 				this.#orphanedToolCompletions.set(event.toolCallId, event);
 			}
 		}
+		this.#lastCompletedTool =
+			this.ctx.pendingTools.get(event.toolCallId) ??
+			this.#toolTimelineComponents.get(event.toolCallId) ??
+			(event.toolName === "read" ? this.#lastReadGroup : undefined);
 		if (syntheticFailureCard) this.#syntheticFailureCards.set(event.toolCallId, syntheticFailureCard);
 		if (event.toolName === "todo" && !event.isError) {
 			const details = event.result.details as { op?: string; phases?: TodoPhase[] } | undefined;

@@ -88,6 +88,7 @@ function createMockSession(onPrompt: (ctx: PromptCtx) => void | Promise<void>, e
 		sessionManager: { appendSessionInit: () => {} },
 		getActiveToolNames: () => ["read", "yield"],
 		getEnabledToolNames: () => ["read", "yield"],
+		ownContinuations: () => () => {},
 		subscribe: (listener: (event: AgentSessionEvent) => void) => {
 			listeners.add(listener);
 			return () => listeners.delete(listener);

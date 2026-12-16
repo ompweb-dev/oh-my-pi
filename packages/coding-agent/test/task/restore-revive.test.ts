@@ -8,7 +8,6 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { Effort } from "@oh-my-pi/pi-ai";
-import { closeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
 import type { PreparedExtension } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { SubagentStopEvent } from "@oh-my-pi/pi-coding-agent/extensibility/shared-events";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
@@ -239,6 +238,9 @@ async function restoreInterruptedChild(
 				}
 				await revived.waitForIdle();
 				await revived.prompt(OPERATOR_PROMPT);
+				// The operator's yield does not end the paused run: the background
+				// job's result still wakes it for the final answer.
+				background.resolve(BACKGROUND_RESULT);
 			}
 		}
 		return { delivered: await delivered.promise, deliveredIds, readResults, readEfforts, mainFile };

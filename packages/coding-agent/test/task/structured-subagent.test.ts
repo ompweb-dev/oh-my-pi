@@ -381,7 +381,7 @@ describe("structured subagent policy", () => {
 			),
 		).rejects.toThrow("isolation, apply, and merge controls are unavailable in plan mode");
 
-		const planSession = session({ planMode: true });
+		const planSession = session({ planMode: true, config: { "eval.tools.enabled": true } });
 		const customTools = createEvalCustomTools(planSession, [
 			{
 				name: "word_count",
@@ -1246,7 +1246,7 @@ describe("structured subagent policy", () => {
 		});
 		const spawners: WeakRef<ToolSession>[] = [];
 		const spawn = async (): Promise<void> => {
-			const parent = session();
+			const parent = session({ config: { "eval.tools.enabled": true } });
 			Object.assign(parent, { effectiveExtensionRoots: extensionRoots, localProtocolOptions });
 			spawners.push(new WeakRef(parent));
 			const customTools = createEvalCustomTools(parent, [descriptor]);
@@ -1578,7 +1578,6 @@ describe("agent frontmatter structured opt-in", () => {
 				hasUI: false,
 				settings: Settings.isolated({
 					"task.structured": setting,
-					"async.enabled": false,
 					"task.agentIdleTtlMs": 0,
 					"compaction.enabled": false,
 					"retry.enabled": false,
@@ -1820,7 +1819,7 @@ describe("session upstream routing inheritance", () => {
 		using dir = TempDir.createSync("@omp-subagent-upstream-");
 		const authStorage = await AuthStorage.create(dir.join("auth.db"));
 		authStorage.keys.setRuntime("openrouter", "test-key");
-		const settings = Settings.isolated({ "task.isolation.enabled": false, "async.enabled": false });
+		const settings = Settings.isolated({ "task.isolation.enabled": false });
 		const { session: parentSession } = await sdkModule.createAgentSession({
 			cwd: dir.path(),
 			authStorage,

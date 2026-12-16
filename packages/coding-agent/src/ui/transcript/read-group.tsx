@@ -36,7 +36,14 @@ import { presenterRows } from "./figures/presented-block";
 import { readPeek } from "./messages/read-gallery";
 import { providerDisplayData } from "./provider-text";
 import type { HubRecentLine } from "../styles/pickers/agent-hub";
-import { type CompactRow, conciseActivityLine, sameToolResult, type ToolPresentation } from "./tool-block";
+import {
+	type CompactRow,
+	conciseActivityLine,
+	normalizePassiveContext,
+	PassiveContextLines,
+	sameToolResult,
+	type ToolPresentation,
+} from "./tool-block";
 
 /** A read's state in the group. */
 export type ReadStatus = "pending" | "success" | "warning" | "error";
@@ -370,6 +377,7 @@ interface GroupRepair {
 	readonly reads: Map<string, { args: ReadArgs; timestamp?: number; result?: ReadResult }>;
 	readonly usage: Map<string, ReadUsageRow>;
 	readonly batch: Map<string, string>;
+	readonly passiveContext: string[];
 	unattached?: Map<string, ReadResult>;
 	sealed: boolean;
 }
@@ -399,6 +407,8 @@ export class ReadGroup {
 	readonly #usage: Signal<ReadonlyMap<string, ReadUsageRow>> = signal<ReadonlyMap<string, ReadUsageRow>>(new Map());
 	/** The usage anchor of each attached read. */
 	readonly #batch: Signal<ReadonlyMap<string, string>> = signal<ReadonlyMap<string, string>>(new Map());
+	/** Passive tool context lines attached after the group's results. */
+	readonly #passiveContext = signal<readonly string[]>([]);
 	readonly #expanded = signal(false);
 	readonly #activityVisible = signal(true);
 	readonly #sealed = signal(false);
@@ -417,12 +427,31 @@ export class ReadGroup {
 		const entries = this.#entries();
 		this.#usage();
 		this.#batch();
+		this.#passiveContext();
 		this.#activityVisible();
 		if (entries.some(read => read.status === "pending")) this.#sealed();
 		this.#presenter();
 		this.#presentationEpoch();
 	};
 	readonly activityVisible: Accessor<boolean> = () => this.#activityVisible();
+	readonly passiveContext: Accessor<readonly string[]> = () => this.#passiveContext();
+
+	/**
+	 * Attach passive tool context that followed this group's results: one dim
+	 * `Context: …` line under the group. Blank/repeat lines attach nothing.
+	 * During a repair replay the lines collect aside and publish on commit, so
+	 * the replayed history stays authoritative over a reused group's lines.
+	 */
+	attachPassiveContext(text: string): void {
+		const line = normalizePassiveContext(providerDisplayData(text, this.#obfuscator?.()));
+		if (!line) return;
+		if (this.#repair) {
+			if (!this.#repair.passiveContext.includes(line)) this.#repair.passiveContext.push(line);
+			return;
+		}
+		if (this.#passiveContext.peek().includes(line)) return;
+		this.#passiveContext.set([...this.#passiveContext.peek(), line]);
+	}
 	readonly sealed: Accessor<boolean> = () => this.#sealed();
 	/** Every read draws compact or hidden: the group's block packs against compact neighbours. */
 	readonly compact: Accessor<boolean> = computed(() => {
@@ -638,7 +667,7 @@ export class ReadGroup {
 	}
 
 	beginRepair(): void {
-		this.#repair = { reads: new Map(), usage: new Map(), batch: new Map(), sealed: false };
+		this.#repair = { reads: new Map(), usage: new Map(), batch: new Map(), passiveContext: [], sealed: false };
 	}
 
 	cancelRepair(): void {
@@ -684,6 +713,8 @@ export class ReadGroup {
 			if (!Bun.deepEquals(this.#batch.peek(), repair.batch, true)) this.#batch.set(repair.batch);
 			const unattached = repair.unattached?.size ? repair.unattached : undefined;
 			if (!sameOrderedRows(this.#unattached.peek(), unattached)) this.#unattached.set(unattached);
+			if (!Bun.deepEquals(this.#passiveContext.peek(), repair.passiveContext, true))
+				this.#passiveContext.set(repair.passiveContext);
 			this.#sealed.set(repair.sealed);
 		});
 	}
@@ -1226,10 +1257,12 @@ export function ReadGroupBlock(props: { readonly group: ReadGroup }): Accessor<J
 		const toggle = (key: string) => (collapsed: boolean) => group.toggle(key, collapsed);
 		const shown = entries.map(entry => group.presentation(entry));
 		const full = entries.filter((_, i) => shown[i] === "full");
+		const context = <PassiveContextLines lines={group.passiveContext} hidden={() => hidden} />;
 		if (full.length === entries.length)
-			return <GroupNode group={group} entries={full} hidden={hidden} onToggle={toggle("")} />;
+			return [<GroupNode group={group} entries={full} hidden={hidden} onToggle={toggle("")} />, context];
 		const visible = entries.filter((_, i) => shown[i] !== "hidden");
-		if (visible.length === 0) return <GroupNode group={group} entries={entries} hidden onToggle={toggle("")} />;
+		if (visible.length === 0)
+			return [<GroupNode group={group} entries={entries} hidden onToggle={toggle("")} />, context];
 		const children: JSXNode[] = [];
 		let fullDrawn = false;
 		entries.forEach((entry, i) => {
@@ -1252,10 +1285,11 @@ export function ReadGroupBlock(props: { readonly group: ReadGroup }): Accessor<J
 				children.push(<GroupNode group={group} entries={full} nodeKey="full" onToggle={toggle("full")} />);
 			}
 		});
-		return (
+		return [
 			<col role="omp.tool.read" at={entries[0]?.timestamp} hidden={hidden}>
 				{children}
-			</col>
-		);
+			</col>,
+			context,
+		];
 	});
 }

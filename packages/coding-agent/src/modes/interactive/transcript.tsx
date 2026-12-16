@@ -954,6 +954,7 @@ export class TranscriptPresenter {
 				this.#settle(block);
 			},
 			rename: newId => call.rename(newId),
+			attachPassiveContext: text => call.attachPassiveContext(text),
 		};
 	}
 
@@ -1169,6 +1170,7 @@ export class TranscriptPresenter {
 				group.seal();
 				if (!group.repairing) this.#settle(block);
 			},
+			attachPassiveContext: text => group.attachPassiveContext(text),
 		};
 		this.register(block, { kind: "tool", tool: pending });
 		transcript.remember(block, () => {

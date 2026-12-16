@@ -39,7 +39,7 @@ import { customSessionStorage } from "../session/session-storage";
 import { collectSubSessions } from "../session/sub-sessions";
 import type { EventBus } from "../utils/event-bus";
 import { runSubagentFollowUpTurn, softRequestBudgetFor } from "./executor";
-import { persistedAgentDefinition, persistedAgentName } from "./persisted-revive";
+import { persistedAgentDefinition, persistedAgentName, resolveSpawner } from "./persisted-revive";
 import { readStepProgress } from "./steps";
 import { formatTaskResultSummary } from "./result-summary";
 import { cfgTaskMaxRuntimeMs } from "./settings";
@@ -116,6 +116,8 @@ interface Revival {
 	sessionFile: string;
 	init: PersistedSessionInit;
 	entries: readonly SessionEntry[];
+	/** Spawning session's transcript as the child's header records it. */
+	recordedParentFile: string | undefined;
 }
 
 /** The revivals `ownerId` spawned, keyed by its spawning call. */
@@ -172,7 +174,14 @@ async function findRevivals(session: AgentSession): Promise<Revival[]> {
 			logger.debug("Interrupted subagent cannot be revived; not restored", { id });
 			continue;
 		}
-		revivals.push({ id, ref, sessionFile: ref.sessionFile, init, entries: sub.entries });
+		revivals.push({
+			id,
+			ref,
+			sessionFile: ref.sessionFile,
+			init,
+			entries: sub.entries,
+			recordedParentFile: sub.header?.parentSession,
+		});
 	}
 	return revivals;
 }
@@ -200,9 +209,15 @@ async function startRevival(
 		"task",
 		id,
 		async ({ signal }) => {
+			// The stop hook reports the restored definition and its spawner, as a
+			// cold revival's wake turns do; the definition's name is the ref label.
+			const spawner = await resolveSpawner(AgentRegistry.global(), session, ref, revival.recordedParentFile);
 			const result = await runSubagentFollowUpTurn({
 				id,
 				agent: persistedAgentDefinition(ref.displayName, init),
+				agentType: agentName,
+				parentSessionId: spawner.sessionId,
+				parentSessionFile: spawner.sessionFile,
 				message: init.task,
 				restore: true,
 				continuing,

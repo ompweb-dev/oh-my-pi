@@ -135,6 +135,8 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		holdCompaction?: { gate: Promise<void>; entered: PromiseWithResolvers<void> };
 		/** Conversation the session already held before the wake, e.g. an earlier user task. */
 		history?: AgentMessage[];
+		/** `task.pendingJobs` for the session (default `handoff`). */
+		pendingJobs?: "block" | "handoff";
 	}) {
 		const stopEvents: SubagentStopEvent[] = [];
 		const lifecycle: LifecycleFrame[] = [];
@@ -195,6 +197,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			};
 		}
 		const settings = Settings.isolated({
+			...(args.pendingJobs ? { "task.pendingJobs": args.pendingJobs } : {}),
 			"compaction.enabled": false,
 			"todo.enabled": false,
 			...(args.disableAutoRetry ? { "retry.enabled": false } : {}),
@@ -248,8 +251,12 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 
 	async function wake(target: AgentSession): Promise<void> {
 		await deliverWake(target, "m1");
-		await target.waitForIrcReplies();
+		// The wake waits out the idle delivery window, so no reply is tracked yet
+		// and `waitForIdle` can return before the turn observation (the stop
+		// pass) finishes: wait for the observation itself.
 		await target.waitForIdle();
+		await target.waitForTurnObservations();
+		await target.waitForIrcReplies();
 	}
 
 	it("offers the wake turn's yield, re-drives the session on a refusal, and publishes only the replacement", async () => {
@@ -357,6 +364,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			await deliverWake(run.session, "m1", "Parent");
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			expect(run.stopEvents.map(event => event.stop_hook_active)).toEqual([false, true]);
 			const artifact = await Bun.file(run.artifact).text();
@@ -375,6 +383,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			await deliverWake(run.session, "m1", "Parent");
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			expect(run.stopEvents).toHaveLength(1);
 			expect(await Bun.file(run.artifact).exists()).toBe(false);
@@ -402,6 +411,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 				await deliverWake(run.session, "m1", "Parent");
 				await run.session.waitForIrcReplies();
 				await run.session.waitForIdle();
+				await run.session.waitForTurnObservations();
 
 				// One verdict, one continuation: the failed reply is never offered a second time.
 				expect(run.stopEvents).toHaveLength(1);
@@ -437,6 +447,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			await run.session.prompt("go on");
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			expect(run.stopEvents.map(event => event.stop_hook_active)).toEqual([false, true]);
 			const artifact = await Bun.file(run.artifact).text();
@@ -469,6 +480,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			releasePeerTurn.resolve();
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			expect(run.stopEvents.map(event => event.stop_hook_active)).toEqual([false, true]);
 			const artifact = await Bun.file(run.artifact).text();
@@ -489,6 +501,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			await deliverWake(run.session, "m1", "Parent");
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			// A refusal cannot be continued once the budget stop fired, so the turn fails instead of publishing it.
 			expect(run.stopEvents).toHaveLength(1);
@@ -507,6 +520,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			await deliverWake(run.session, "m1", "Parent");
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			expect(run.stopEvents).toHaveLength(0);
 			expect(run.mock.calls).toHaveLength(1);
@@ -524,6 +538,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			await deliverWake(run.session, "m1", "Parent");
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			expect(run.stopEvents).toHaveLength(0);
 			expect(run.mock.calls).toHaveLength(1);
@@ -556,6 +571,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		releaseStop.resolve();
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		// The continuation ran next and its yield was judged and published; only then did the newer wake run.
 		expect(run.mock.calls).toHaveLength(3);
@@ -610,6 +626,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		await run.session.resume();
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		expect(run.stopEvents).toHaveLength(1);
 		expect(await Bun.file(run.artifact).exists()).toBe(false);
@@ -677,6 +694,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		await sent;
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		expect(published).toBe(true);
 		expect(await Bun.file(run.artifact).text()).toContain("WAKE-PAYLOAD");
@@ -718,6 +736,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		await expect(followUp).rejects.toThrow();
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 		// The wake's judged yield is the result; the cancelled follow-up never reached the model.
 		expect(run.mock.calls).toHaveLength(1);
 		expect(await Bun.file(run.artifact).text()).toContain("WAKE-PAYLOAD");
@@ -744,6 +763,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		await run.session.prompt("user says hi");
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		// The candidate was never judged: nothing is published, the wake turn is
 		// cancelled rather than failed on a refusal, and the user's prompt ran after.
@@ -785,6 +805,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		releaseStop.resolve();
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		// The first verdict judged the old sections only: the retry's yield is a new candidate with its own pass.
 		expect(run.stopEvents).toHaveLength(2);
@@ -827,6 +848,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			hold.release();
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 			// The hold's release wakes for the parked aside: it is delayed, not lost.
 			expect(run.mock.calls).toHaveLength(1);
 			expect(JSON.stringify(run.mock.calls[0]?.context.messages)).toContain("extension aside");
@@ -1166,6 +1188,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			continuationGate.resolve();
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 			for (let tick = 0; run.mock.calls.length < 3 && tick < 200; tick++) await scheduler.yield();
 
 			// Judged and published first, then the deferred message ran as its own turn.
@@ -1296,7 +1319,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			if (!raced && text === "do more") {
 				raced = true;
 				await deliverWake(run.session, "m1", "Parent");
-				for (let tick = 0; !run.session.agent.state.isStreaming && tick < 100; tick++) await scheduler.yield();
+				for (let tick = 0; !run.session.agent.state.isStreaming && tick < 200; tick++) await Bun.sleep(10);
 			}
 			return prompt(text, options);
 		});
@@ -1338,6 +1361,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			releaseStop.resolve();
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			// The late `block` verdict came after the cancellation finished: it must not start a provider turn.
 			expect(run.stopEvents).toHaveLength(1);
@@ -1361,6 +1385,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			await deliverWake(run.session, "m1");
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			expect(run.stopEvents).toHaveLength(1);
 			expect(run.mock.calls).toHaveLength(1);
@@ -1707,6 +1732,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			hold.release();
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 			// The aside landed with the turn the release let run.
 			expect(run.mock.calls).toHaveLength(1);
 			expect(JSON.stringify(run.mock.calls[0]?.context.messages)).toContain("extension aside");
@@ -1770,6 +1796,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			await wakeJob?.promise.catch(() => undefined);
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			expect(run.mock.calls).toHaveLength(1);
 			expect(await Bun.file(run.artifact).exists()).toBe(false);
@@ -1814,6 +1841,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			gate.resolve("ok");
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 			await manager.waitForAll();
 		}
 	});
@@ -1825,6 +1853,8 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		const run = await setup({
 			manager,
 			parentId: "Parent",
+			// The follow-up waits on the owner job instead of handing it to the parent.
+			pendingJobs: "block",
 			responses: [
 				yieldCall("WAKE-PAYLOAD"),
 				yieldCall("FOLLOW-UP-YIELD"),
@@ -1863,6 +1893,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			await manager.waitForAll();
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 
 			// The wake was superseded unjudged; one pass judged one candidate: the follow-up's.
 			expect(await Promise.race([wakeEnded.promise, Promise.resolve("still open")])).toBe("aborted");
@@ -1874,6 +1905,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 			gate.resolve("ok");
 			await run.session.waitForIrcReplies();
 			await run.session.waitForIdle();
+			await run.session.waitForTurnObservations();
 			await manager.waitForAll();
 		}
 	});
@@ -1983,6 +2015,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		await wakeJob?.promise;
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		expect(run.stopEvents).toHaveLength(1);
 		// The job the parent waits on carries the turn's verdict.
@@ -2057,6 +2090,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		await sent;
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		// The extension's turn ran only after the judged yield was published.
 		expect(run.mock.calls).toHaveLength(2);
@@ -2094,6 +2128,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		const result = await turn;
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		expect(result.output).toContain("RUN-PAYLOAD");
 		expect(await Bun.file(run.artifact).text()).toContain("RUN-PAYLOAD");
@@ -2112,6 +2147,7 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		hold.release();
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		// The interrupt cancelled the pass, not the peer's message: it still gets its turn.
 		expect(run.mock.calls).toHaveLength(1);

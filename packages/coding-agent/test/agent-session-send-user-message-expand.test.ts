@@ -106,7 +106,7 @@ describe("AgentSession.sendUserMessage expandPromptTemplates", () => {
 		await session.sendUserMessage("/skill:demo ask ^anthropic/claude-sonnet-4-5", { expandPromptTemplates: true });
 		await session.waitForIdle();
 
-		expect(observedTurns[0]).toContain('ask <model agent="m1"');
+		expect(observedTurns[0]).toContain('ask <MDL id="1" agent="m1"');
 		expect(observedTurns[0]).not.toContain("^anthropic/claude-sonnet-4-5");
 	});
 

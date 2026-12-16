@@ -102,8 +102,6 @@ describe("AgentSession prewalk", () => {
 	const bashTool = stubTool("bash", "ran");
 	const writeTool = stubTool("write", "wrote");
 	const todoTool = stubTool("todo", "listed");
-	const writeToolSchema = emptySchema;
-	const todoToolSchema = emptySchema;
 	const toolRegistry = new Map([recordTool, bashTool, writeTool, todoTool].map(tool => [tool.name, tool] as const));
 
 	/** A `bash` tool whose result carries one tool-command dispatch at `tier`. */
@@ -1004,21 +1002,7 @@ describe("AgentSession prewalk", () => {
 		// arm the hand-off — the model keeps investigating on the strong model.
 		// Mirrors the bounded-continuation flow: one continuation, four turns,
 		// all primary, then a clean stop.
-		const dispatchBash: AgentTool<
-			typeof writeToolSchema,
-			{ toolCommands: Array<{ tool: string; mode: string; exitCode: number; tier: string }> }
-		> = {
-			name: "bash",
-			label: "Bash",
-			description: "Run a session tool command",
-			parameters: writeToolSchema,
-			async execute() {
-				return {
-					content: [{ type: "text", text: "command output" }],
-					details: { toolCommands: [{ tool, mode: "execute", exitCode: 0, tier }] },
-				};
-			},
-		};
+		const dispatchBash = commandBash(tool, tier);
 		const mock = createMockModel({
 			responses: [
 				toolCall("t1", "record"),

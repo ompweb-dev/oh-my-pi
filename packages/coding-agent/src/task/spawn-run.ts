@@ -49,6 +49,16 @@ export interface SpawnRunOwner {
 	onArtifactsRetained?: (cleanup: () => Promise<void>) => void;
 }
 
+/**
+ * How long a discarded run gets to settle on its own before its agent is
+ * retired anyway. The abort normally settles the run promptly and retirement
+ * then runs against a finished agent; a run wedged in cleanup (a session
+ * abort that never lands, a stop pass waiting on quiescence) must not keep
+ * the discarded agent alive and resumable indefinitely — retiring it is the
+ * explicit kill that ends it.
+ */
+const DISCARD_RETIRE_GRACE_MS = 1000;
+
 export class SpawnRun {
 	readonly #controller = new AbortController();
 	#onUpdate: AgentToolUpdateCallback<TaskToolDetails> | undefined;
@@ -69,7 +79,7 @@ export class SpawnRun {
 
 	/**
 	 * Acquire a permit, then run `body` and release the permit when it settles.
-	 * `retire` kills the agent a discarded run registered, once that run settles.
+	 * `retire` kills the agent a discarded run registered (see {@link SpawnRun.discard}).
 	 */
 	constructor(
 		permit: SpawnPermit,
@@ -131,9 +141,11 @@ export class SpawnRun {
 	}
 
 	/**
-	 * Abort an unadopted run, drop anything it retained, and retire its agent
-	 * once the run settles: nothing ever consumes its result, so the agent must
-	 * not stay behind as a resumable (later `parked`) agent nobody reports on.
+	 * Abort an unadopted run, drop anything it retained, and retire its agent:
+	 * nothing ever consumes its result, so the agent must not stay behind as a
+	 * resumable (later `parked`) agent nobody reports on. Retirement waits for
+	 * the run to settle, but only for {@link DISCARD_RETIRE_GRACE_MS}: a wedged
+	 * run is killed where it stands instead of holding the agent hostage.
 	 */
 	discard(reason: string): void {
 		if (this.#discarded) return;
@@ -143,6 +155,19 @@ export class SpawnRun {
 		this.#retainedCleanup = undefined;
 		if (retained) void retained();
 		const retire = this.#retire;
-		if (retire) void this.result.then(retire, retire);
+		if (!retire) return;
+		const grace = Promise.withResolvers<void>();
+		const timer = setTimeout(grace.resolve, DISCARD_RETIRE_GRACE_MS);
+		timer.unref?.();
+		void Promise.race([
+			this.result.then(
+				() => {},
+				() => {},
+			),
+			grace.promise,
+		]).then(() => {
+			clearTimeout(timer);
+			return retire();
+		});
 	}
 }

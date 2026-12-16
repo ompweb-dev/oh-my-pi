@@ -29,6 +29,7 @@ import { groupedReadUsageCallIds, readArgsCollapseIntoGroup } from "../../sessio
 import { TranscriptReplayPrefix } from "../../session/transcript/replay-prefix";
 import { replyDisplayMessage, resultReplyKey, toolResultReplies } from "../../session/transcript/reply-write";
 import { ServedModelTracker } from "../../session/transcript/served-model-marker";
+import { textContent } from "../../session/transcript/transcript-entry";
 import {
 	followsViewportOnly,
 	isSettledJobFrame,
@@ -587,6 +588,10 @@ export class UiHelpers {
 		// The last frames of jobs that settled after their calls returned: the calls' results predate them.
 		const settledJobs = jobResults(entries);
 		let readGroup: PendingTool | null = null;
+		// The last tool card/group a result landed on: a passive-context developer
+		// message right after the batch attaches to it (see the else branch below).
+		// Any intervening non-tool message orphans the context, as live.
+		let lastCompletedTool: PendingTool | undefined;
 		const sealReadGroup = (): void => {
 			readGroup?.seal();
 			readGroup = null;
@@ -732,6 +737,7 @@ export class UiHelpers {
 			if (resume || transcript.repairing) this.ctx.noteDisplayableThinkingContent(message);
 			if (message.role !== "toolResult") flushPendingUsage();
 			if (message.role === "assistant") {
+				lastCompletedTool = undefined;
 				const timeline = splitAssistantMessageToolTimeline(message);
 				const assistant = ctx.presentAssistant(timeline.beforeTools, {
 					linkTargets: assistantMessageLinkTargets(message, linkTargets),
@@ -865,10 +871,16 @@ export class UiHelpers {
 				pendingUsage = request && usageMetrics(request).length > 0 ? request : undefined;
 				pendingReadUsageCallIds = pendingUsage ? groupedReadUsageCallIds(message) : undefined;
 			} else if (message.role === "toolResult") {
-				if (options.preservedLiveToolCallIds?.has(message.toolCallId)) continue;
+				if (options.preservedLiveToolCallIds?.has(message.toolCallId)) {
+					lastCompletedTool = ctx.pendingTools.get(message.toolCallId) ?? lastCompletedTool;
+					continue;
+				}
 				const errored = erroredCalls.get(message.toolCallId);
 				// The placeholder for a call that never ran keeps the turn's error.
-				if (errored && isSyntheticToolResultMessage(message)) continue;
+				if (errored && isSyntheticToolResultMessage(message)) {
+					lastCompletedTool = errored;
+					continue;
+				}
 				if (errored) ctx.pendingTools.set(message.toolCallId, errored);
 				const pendingRead = ctx.pendingTools.get(message.toolCallId);
 				// Mirror the call side: resolve the wire toolName through the registry
@@ -891,6 +903,7 @@ export class UiHelpers {
 								pendingRead.updateResult(message, false, message.toolCallId);
 								ctx.pendingTools.delete(message.toolCallId);
 							}
+							if (pendingRead) lastCompletedTool = pendingRead;
 							readToolCallArgs.delete(message.toolCallId);
 							readToolCallAssistants.delete(message.toolCallId);
 							continue;
@@ -905,6 +918,7 @@ export class UiHelpers {
 						pending = group;
 					}
 					pending.updateResult(message, false, message.toolCallId);
+					lastCompletedTool = pending;
 					ctx.pendingTools.delete(message.toolCallId);
 					readToolCallArgs.delete(message.toolCallId);
 					readToolCallAssistants.delete(message.toolCallId);
@@ -913,6 +927,7 @@ export class UiHelpers {
 
 				const recorded = settledJobs.get(message.toolCallId)?.result;
 				const pending = ctx.pendingTools.get(message.toolCallId);
+				if (pending) lastCompletedTool = pending;
 				if (pending) {
 					const asyncDetails = message.details as
 						| { async?: { jobId?: unknown; jobIds?: unknown }; progress?: unknown }
@@ -988,7 +1003,14 @@ export class UiHelpers {
 					recorded?.details ?? message.details,
 					message.timestamp,
 				);
+			} else if (message.role === "developer" && message.passiveToolContext === true) {
+				// Passive context for the batch that just finished: a dim line on its
+				// last card, never a message row. Sealing the read group keeps the
+				// next read batch on its own card, as the live path does.
+				lastCompletedTool?.attachPassiveContext?.(textContent(message.content, " "));
+				sealReadGroup();
 			} else {
+				lastCompletedTool = undefined;
 				sealReadGroup();
 				// A user prompt closes the displacement window, same as the live path.
 				if (message.role === "user") {

@@ -315,9 +315,11 @@ export function parseGlobArrayOrCSV(value: unknown): string[] | undefined {
 
 /**
  * Parse one skill-visibility field (`skills`, `hideSkills`, `unhideSkills`).
- * Wrong-typed values (numbers, objects, arrays without strings) warn and read
- * as absent, mirroring the `tools` no-names warning; deliberate blanks (empty
- * string, whitespace, arrays of blanks) stay silent.
+ * Wrong-typed values (numbers, objects, arrays without strings) warn and
+ * resolve to no usable names, mirroring the `tools` no-names warning;
+ * deliberate blanks (empty string, whitespace, arrays of blanks) stay silent.
+ * What "no usable names" means is the caller's call: fail-closed `[]` for the
+ * `skills` allowlist, absent for `hideSkills`/`unhideSkills`.
  */
 function parseVisibilityField(field: string, value: unknown, agent: string): string[] | undefined {
 	const parsed = parseGlobArrayOrCSV(value);
@@ -550,10 +552,13 @@ export function parseAgentFields(frontmatter: Record<string, unknown>): ParsedAg
 		?.map(s => s.trim())
 		.filter(Boolean);
 	// `skills: "none"` (case-insensitive, surrounding whitespace ignored) is
-	// sugar for the explicitly empty allowlist (`[]`): zero skills listed. An
-	// absent field stays `undefined` (unrestricted), and so does a malformed
-	// one that resolves to no usable name (a blank CSV, an array of blanks) —
-	// silently listing nothing is the one reading nobody asks for. The CSV
+	// sugar for the explicitly empty allowlist (`[]`): zero skills listed. Only
+	// an absent or null field stays `undefined` (unrestricted); any other
+	// declaration is an allowlist, so one that resolves to no usable name (a
+	// blank CSV, an array of blanks, a wrong-typed value) lists nothing rather
+	// than silently inheriting every parent skill — the same fail-closed
+	// reading as `tools` and `mcp`. (`hideSkills`/`unhideSkills` below are not
+	// allowlists, so a malformed value there still reads as absent.) The CSV
 	// form of all three fields splits on top-level commas only (see
 	// `splitGlobCSV`), so a brace expansion like `{alpha,beta}` survives as a
 	// single pattern; the YAML list form `["{alpha,beta}"]` works too.
@@ -561,13 +566,7 @@ export function parseAgentFields(frontmatter: Record<string, unknown>): ParsedAg
 		typeof frontmatter.skills === "string" && frontmatter.skills.trim().toLowerCase() === "none"
 			? []
 			: parseVisibilityField("skills", frontmatter.skills, name);
-	// Only the `[]` literal counts as explicit: `parseGlobArrayOrCSV` drops
-	// blank items, so distinguish a present-but-empty allowlist (`skills: []`
-	// lists nothing) from a malformed blank (`skills: [""]` = absent).
-	const skills =
-		Array.isArray(frontmatter.skills) && frontmatter.skills.length === 0
-			? []
-			: rawSkillsValue?.map(s => s.trim()).filter(Boolean);
+	const skills = frontmatter.skills == null ? undefined : (rawSkillsValue?.map(s => s.trim()).filter(Boolean) ?? []);
 	const hideSkills = parseVisibilityField("hideSkills", frontmatter.hideSkills, name)
 		?.map(s => s.trim())
 		.filter(Boolean);

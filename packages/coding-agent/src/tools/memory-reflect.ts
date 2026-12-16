@@ -71,7 +71,7 @@ export class MemoryReflectTool implements AgentTool<typeof memoryReflectSchema> 
 							details: {},
 						};
 					}
-					const summary = state.formatContextScoped(results);
+					const summary = await state.formatContextScoped(results);
 					return {
 						content: [{ type: "text", text: `Based on recalled memories:\n\n${summary}` }],
 						details: {},

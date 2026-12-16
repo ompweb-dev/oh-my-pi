@@ -144,6 +144,8 @@ export const cfgSkillsOptInSkills = register({
 export const cfgSkills = combine({
 	enabled: cfgSkillsEnabled,
 	enableSkillCommands: cfgSkillsEnableSkillCommands,
+	enableCodexUser: cfgSkillsEnableCodexUser,
+	enableClaudeUser: cfgSkillsEnableClaudeUser,
 	enableClaudeProject: cfgSkillsEnableClaudeProject,
 	enablePiUser: cfgSkillsEnablePiUser,
 	enablePiProject: cfgSkillsEnablePiProject,

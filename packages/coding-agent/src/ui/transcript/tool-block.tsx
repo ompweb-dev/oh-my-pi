@@ -232,6 +232,8 @@ export class ToolCall {
 	readonly #presentation = signal<ToolPresentation>("full");
 	readonly #renderContext = signal<Readonly<Record<string, unknown>> | undefined>(undefined);
 	readonly #streamPreview = signal<unknown>(undefined);
+	/** Passive tool context lines attached after the result (see {@link attachPassiveContext}). */
+	readonly #passiveContext = signal<readonly string[]>([]);
 	/** Unfolded as a job's thread. */
 	readonly #thread = signal<ToolThread | undefined>(undefined);
 	/** A wait card's job whose output its console shows (its tile clicked). */
@@ -520,6 +522,17 @@ export class ToolCall {
 		this.#presentation.set(presentation);
 	}
 
+	/**
+	 * Attach passive tool context that followed this call's result: one dim
+	 * `Context: …` line under the card, whitespace collapsed to a single line.
+	 * Blank context attaches nothing; repeats of a line already shown are dropped.
+	 */
+	attachPassiveContext(text: string): void {
+		const line = normalizePassiveContext(providerDisplayText(text, this.#obfuscator?.()));
+		if (!line || this.#passiveContext.peek().includes(line)) return;
+		this.#passiveContext.set([...this.#passiveContext.peek(), line]);
+	}
+
 	/** The edit preview a streaming edit-like call pushes (diffs per file). */
 	updateStreamPreview(preview: unknown): void {
 		this.#streamPreview.set(providerDisplayData(preview, this.#obfuscator?.(), true));
@@ -722,6 +735,7 @@ export class ToolCall {
 			activity: () => this.activity(),
 			running: () => !this.#sealed() && (this.#result() === undefined || this.#partial()),
 			args: this.#displayArgs,
+			passiveContext: this.#passiveContext,
 			now: this.#now,
 		};
 	}
@@ -743,6 +757,7 @@ interface ToolCallFacts {
 	readonly activity: Accessor<ToolActivity>;
 	readonly running: Accessor<boolean>;
 	readonly args: Accessor<unknown>;
+	readonly passiveContext: Accessor<readonly string[]>;
 	readonly now: () => number;
 }
 
@@ -1058,6 +1073,32 @@ function hasTextHead(view: ToolView): boolean {
 	if (head.command !== undefined && typeof head.command !== "string") return false;
 	return head.meta === undefined || (Array.isArray(head.meta) && head.meta.every(isText));
 }
+/**
+ * Passive tool context as one display line: control sequences stripped and
+ * every whitespace run (tabs, newlines) collapsed to a single space.
+ */
+export function normalizePassiveContext(text: string): string {
+	return sanitizeDisplaySingleLine(text).replace(/\s+/g, " ").trim();
+}
+
+/** The dim `Context: …` lines under a tool card or read group, one per attached context. */
+export function PassiveContextLines(props: {
+	readonly lines: Accessor<readonly string[]>;
+	readonly hidden?: Accessor<boolean | undefined>;
+}): JSXNode {
+	return () =>
+		props
+			.lines()
+			.map(line => (
+				<text
+					role="omp.tool.context"
+					spans={[{ s: "dim", t: `Context: ${line}` }]}
+					wrap="word"
+					hidden={() => (props.hidden?.() ? true : undefined)}
+				/>
+			));
+}
+
 /** The transcript tool block of `call`. */
 export function ToolBlock(props: { readonly call: ToolCall }): JSXNode {
 	const call = props.call;
@@ -1128,7 +1169,7 @@ export function ToolBlock(props: { readonly call: ToolCall }): JSXNode {
 		<K extends keyof ToolNodeProps>(name: K): Accessor<ToolNodeProps[K]> =>
 		() =>
 			nodeProps()[name];
-	return (
+	return [
 		<tool
 			name={prop("name")}
 			// KindAttributes maps TspText's union member-wise; the accessor yields either form.
@@ -1169,8 +1210,9 @@ export function ToolBlock(props: { readonly call: ToolCall }): JSXNode {
 				const thread = call.thread();
 				return thread && <FleetButtons buttons={thread.buttons} role="omp.job.acts" />;
 			}}
-		</tool>
-	);
+		</tool>,
+		<PassiveContextLines lines={facts.passiveContext} hidden={() => (facts.activityVisible() ? undefined : true)} />,
+	];
 }
 
 /** The recent-activity status a call's state reads as. */

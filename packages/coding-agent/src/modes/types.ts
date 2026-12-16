@@ -362,6 +362,12 @@ export interface PendingTool {
 	/** No more events arrive: stop animations and settle the block. */
 	seal(): void;
 	/**
+	 * Attach passive tool context (a `passiveToolContext` developer message that
+	 * followed this call's result) as a dim `Context: …` line under the card.
+	 * Absent on handles with no card to attach to (a reply drawn as prose).
+	 */
+	attachPassiveContext?(text: string): void;
+	/**
 	 * The streamed call's id changed (minted at stream end): presenters and presentation refreshes
 	 * see `newId` from now on. Cards only; a group renames its read with `group.renameEntry`.
 	 */

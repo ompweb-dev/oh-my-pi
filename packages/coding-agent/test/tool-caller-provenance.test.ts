@@ -530,7 +530,6 @@ Read the probe file.`,
 				agentDir: root.path(),
 				sessionManager,
 				settings: Settings.isolated({
-					"async.enabled": false,
 					"compaction.enabled": false,
 					"retry.enabled": false,
 					"task.maxRecursionDepth": 3,

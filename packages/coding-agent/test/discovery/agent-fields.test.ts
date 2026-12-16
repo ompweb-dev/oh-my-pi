@@ -211,13 +211,13 @@ describe("parseAgentFields", () => {
 		expect(fields?.skills).toBeUndefined();
 	});
 
-	test("treats a blank skills value as absent rather than an empty allowlist", () => {
-		// Only `[]` and the `"none"` sentinel mean "list nothing". A blank value
-		// is malformed and must fall back to the absent default (unrestricted);
-		// reading it as an empty allowlist would hide every skill because the
-		// user left a field blank.
+	test("treats a blank skills value as an empty allowlist", () => {
+		// Only an absent or null field inherits every parent skill. A present
+		// but blank declaration is an allowlist with no usable names, so it
+		// lists nothing — the fail-closed reading `tools`/`mcp` already use,
+		// rather than silently granting every skill.
 		for (const blank of ["", "   ", ["", "  "]]) {
-			expect(parseAgentFields({ name: "worker", description: "desc", skills: blank })?.skills).toBeUndefined();
+			expect(parseAgentFields({ name: "worker", description: "desc", skills: blank })?.skills).toEqual([]);
 		}
 		// A CSV that pairs the sentinel with a real name is a name list, not the
 		// sentinel: only an exact `"none"` lists nothing.
@@ -278,14 +278,16 @@ describe("parseAgentFields", () => {
 		]);
 	});
 
-	test("treats wrong-typed visibility values as absent", () => {
+	test("treats wrong-typed visibility values as an empty skills allowlist and absent hide/unhide", () => {
 		// Numbers, objects, and arrays without strings are never meaningful
-		// glob lists; they read as absent (unrestricted) with a warning.
+		// glob lists. For the `skills` allowlist they fail closed (list
+		// nothing, with a warning); `hideSkills`/`unhideSkills` are not
+		// allowlists, so they still read as absent.
 		const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
 		try {
 			for (const bad of [5, true, { globs: "*" }, [123], [null]]) {
 				warnSpy.mockClear();
-				expect(parseAgentFields({ name: "worker", description: "desc", skills: bad })?.skills).toBeUndefined();
+				expect(parseAgentFields({ name: "worker", description: "desc", skills: bad })?.skills).toEqual([]);
 				expect(warnSpy).toHaveBeenCalledWith(
 					expect.stringContaining("skills declaration is not a string or string array"),
 					expect.objectContaining({ agent: "worker" }),

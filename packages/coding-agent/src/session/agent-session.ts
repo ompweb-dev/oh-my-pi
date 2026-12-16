@@ -7219,6 +7219,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				if (this.agent.hasQueuedMessages()) {
 					this.#scheduleAgentContinue({
 						source: "auto-continue-queued-message",
+						queuedOnly: true,
 						generation: options.generation,
 						shouldContinue: () => this.agent.hasQueuedMessages(),
 						claim: "background",
@@ -12518,24 +12519,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/**
-	 * Expand `^model` mentions in a user-authored queued message and take the
-	 * session-agent notice to ride with it, as #dispatchPrompt does for a typed
-	 * prompt (#14093). Agent-attributed messages pass through: a mention is the user's tag.
-	 */
-	#expandQueuedMentions(
-		text: string,
-		mode: "steer" | "followUp" | "aside",
-		attribution: MessageAttribution = "user",
-	): { text: string; prependMessages: CustomMessage[] } {
-		if (attribution !== "user") return { text, prependMessages: [] };
-		const expandedText = richTextToLlmText(this.#authorizeMentions(this.#parseUserAtoms(text), this.sessionId), {
-			obfuscator: this.#obfuscator,
-		});
-		const sessionAgentNotice = this.#takeQueuedSessionAgentNotice(expandedText, mode);
-		return { text: expandedText, prependMessages: sessionAgentNotice ? [sessionAgentNotice] : [] };
-	}
-
-	/**
 	 * The session-agent notice for a user message queued now in `mode`: the `m<N>` agents its
 	 * expanded `text` references that no notice in context or queued ahead of it announces.
 	 * Other roster changes ride the next direct prompt, so a message queued in another queue
@@ -12897,8 +12880,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#resumeStrandedIrcAsides();
 			return true;
 		}
-		// The session-agent notice rides in prependMessages (from prompt() or
-		// #expandQueuedMentions), so it arrives alongside the user message in the same turn (#14093).
+		// The session-agent notice rides in prependMessages (taken above from the
+		// prepared input, or supplied by prompt()), so it arrives alongside the
+		// user message in the same turn (#14093).
 		const queued = this.#pushQueuedUserMessage(
 			mode,
 			[...prependMessages, ...attachmentSourceNotices],
@@ -13185,6 +13169,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#scheduleQueuedMessageDrain(): void {
 		if (
 			this.#queuedMessageDrainScheduled ||
+			this.#queueDrainPauseDepth > 0 ||
 			this.#modeExitDrainSuppressionDepth > 0 ||
 			// A `subagent_stop` pass holds the session: the turn gate drains the queue once it releases.
 			!this.#turnGate.tryAdmit(this.#queuedDrainClaim) ||
@@ -13197,11 +13182,18 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#queuedMessageDrainScheduled = true;
 		this.#scheduleAgentContinue({
 			source: "queued-message-drain",
+			// Drain queued input only: without this, continue() runs a turn on a
+			// non-assistant tail (custom/compaction-summary) before delivering the
+			// queued message, and throws on an empty tail when a promotion
+			// cancelled the claimed batch's preparation, latching the drain
+			// blocked with the promoted message stranded in steering.
+			queuedOnly: true,
 			claim: "background",
 			park: this.#queuedDrainClaim.park,
 			shouldContinue: () => {
 				this.#queuedMessageDrainScheduled = false;
 				return (
+					this.#queueDrainPauseDepth === 0 &&
 					this.#modeExitDrainSuppressionDepth === 0 &&
 					this.#turnGate.tryAdmit(this.#queuedDrainClaim) &&
 					this.#canAutoContinueForFollowUp() &&
@@ -13945,9 +13937,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const queuedText = expand ? expandPromptTemplate(text, [...this.#promptTemplates]) : text;
 		const queueMode = options?.deliverAs;
 		if (queueMode === "followUp" || queueMode === "steer" || (queueMode === "aside" && this.isStreaming)) {
-			const queued = this.#expandQueuedMentions(queuedText, queueMode, options?.attribution);
+			// #queueUserMessage prepares the (template-expanded) text itself:
+			// mention expansion/authorization and the session-agent notice ride
+			// its #prepareUserInput, as on the steer()/followUp() paths. The
+			// submitted text stays the raw text removal matches on.
 			if (
-				!(await this.#queueUserMessage(text, images, queueMode, {
+				!(await this.#queueUserMessage(queuedText, images, queueMode, {
 					attribution: options?.attribution,
 					rawText: text,
 				}))

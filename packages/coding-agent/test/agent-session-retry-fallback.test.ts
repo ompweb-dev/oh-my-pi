@@ -5178,8 +5178,8 @@ describe("AgentSession retry fallback", () => {
 	});
 
 	it("re-prefixes the failing model's bare id for id-prefixed wildcard chain entries", async () => {
-		const primaryModel = getBundledModel("google", "gemini-2.5-flash");
-		const fallbackModel = getBundledModel("openrouter", "google/gemini-2.5-flash");
+		const primaryModel = getBundledModel("google", "gemini-3.5-flash");
+		const fallbackModel = getBundledModel("openrouter", "google/gemini-3.5-flash");
 		if (!primaryModel || !fallbackModel) {
 			throw new Error("Expected bundled test models to exist");
 		}
@@ -5190,7 +5190,7 @@ describe("AgentSession retry fallback", () => {
 
 		// `openrouter/google/*` splits into provider `openrouter` + id prefix
 		// `google`: the failing bare id is re-prefixed into the aggregator's
-		// namespace (google/gemini-2.5-flash -> openrouter/google/gemini-2.5-flash).
+		// namespace (google/gemini-3.5-flash -> openrouter/google/gemini-3.5-flash).
 		const settings = Settings.isolated({
 			"compaction.enabled": false,
 			"retry.maxRetries": 1,
@@ -7308,59 +7308,74 @@ describe("AgentSession retry fallback", () => {
 	});
 
 	it("keeps exact @-suffixed model IDs in fallback selectors", async () => {
-		const primaryModel = getBundledModel("openai", "gpt-4o-mini");
-		const fallbackModel = getBundledModel("google-vertex", "claude-opus-4-8@default");
-		if (!primaryModel || !fallbackModel) {
-			throw new Error("Expected bundled OpenAI and Vertex Anthropic test models to exist");
+		// A Vertex partner-model row carries its address as a
+		// `{location}-aiplatform.googleapis.com/v1/projects/{project}/…` template;
+		// the registry does not offer it until the project/location variables
+		// fill that template, so set them and build a fresh registry (the shared
+		// one already composed its Vertex lookup without the row).
+		const originalProject = process.env.GOOGLE_CLOUD_PROJECT;
+		const originalLocation = process.env.GOOGLE_CLOUD_LOCATION;
+		restoreEnvValue("GOOGLE_CLOUD_PROJECT", "test-project");
+		restoreEnvValue("GOOGLE_CLOUD_LOCATION", "global");
+		modelRegistry = new ModelRegistry(authStorage, path.join(tempDir.path(), "models-vertex.yml"));
+		try {
+			const primaryModel = getBundledModel("openai", "gpt-4o-mini");
+			const fallbackModel = getBundledModel("google-vertex", "claude-opus-4-8@default");
+			if (!primaryModel || !fallbackModel) {
+				throw new Error("Expected bundled OpenAI and Vertex Anthropic test models to exist");
+			}
+
+			const requestedModels: string[] = [];
+			const mock = createMockModel();
+			let primaryAttempts = 0;
+			const agent = new Agent({
+				getApiKey: model => `${model.provider}-test-key`,
+				initialState: {
+					model: primaryModel,
+					systemPrompt: ["Test"],
+					tools: [],
+					messages: [],
+				},
+				streamFn: (requestedModel, context, options) => {
+					requestedModels.push(`${requestedModel.provider}/${requestedModel.id}`);
+					if (requestedModel.provider === primaryModel.provider && primaryAttempts === 0) {
+						primaryAttempts += 1;
+						mock.push({ throw: `rate limit exceeded retry-after-ms=${FALLBACK_TEST_RETRY_AFTER_MS}` });
+					} else {
+						mock.push({ content: [`ok:${requestedModel.provider}/${requestedModel.id}`] });
+					}
+					return mock.stream(requestedModel, context, options);
+				},
+			});
+
+			const settings = Settings.isolated({
+				"compaction.enabled": false,
+				"retry.baseDelayMs": 5,
+				"retry.fallbackChains": {
+					default: [`${fallbackModel.provider}/${fallbackModel.id}`],
+				},
+			});
+			settings.setModelRole("default", `${primaryModel.provider}/${primaryModel.id}`);
+
+			session = new AgentSession({
+				agent,
+				sessionManager: SessionManager.inMemory(),
+				settings,
+				modelRegistry,
+			});
+
+			await session.prompt("Fallback should keep exact @ model id");
+			await session.waitForIdle();
+			expect(requestedModels).toEqual([
+				`${primaryModel.provider}/${primaryModel.id}`,
+				`${fallbackModel.provider}/${fallbackModel.id}`,
+			]);
+			expect(session.model?.provider).toBe(fallbackModel.provider);
+			expect(session.model?.id).toBe(fallbackModel.id);
+		} finally {
+			restoreEnvValue("GOOGLE_CLOUD_PROJECT", originalProject);
+			restoreEnvValue("GOOGLE_CLOUD_LOCATION", originalLocation);
 		}
-
-		const requestedModels: string[] = [];
-		const mock = createMockModel();
-		let primaryAttempts = 0;
-		const agent = new Agent({
-			getApiKey: model => `${model.provider}-test-key`,
-			initialState: {
-				model: primaryModel,
-				systemPrompt: ["Test"],
-				tools: [],
-				messages: [],
-			},
-			streamFn: (requestedModel, context, options) => {
-				requestedModels.push(`${requestedModel.provider}/${requestedModel.id}`);
-				if (requestedModel.provider === primaryModel.provider && primaryAttempts === 0) {
-					primaryAttempts += 1;
-					mock.push({ throw: `rate limit exceeded retry-after-ms=${FALLBACK_TEST_RETRY_AFTER_MS}` });
-				} else {
-					mock.push({ content: [`ok:${requestedModel.provider}/${requestedModel.id}`] });
-				}
-				return mock.stream(requestedModel, context, options);
-			},
-		});
-
-		const settings = Settings.isolated({
-			"compaction.enabled": false,
-			"retry.baseDelayMs": 5,
-			"retry.fallbackChains": {
-				default: [`${fallbackModel.provider}/${fallbackModel.id}`],
-			},
-		});
-		settings.setModelRole("default", `${primaryModel.provider}/${primaryModel.id}`);
-
-		session = new AgentSession({
-			agent,
-			sessionManager: SessionManager.inMemory(),
-			settings,
-			modelRegistry,
-		});
-
-		await session.prompt("Fallback should keep exact @ model id");
-		await session.waitForIdle();
-		expect(requestedModels).toEqual([
-			`${primaryModel.provider}/${primaryModel.id}`,
-			`${fallbackModel.provider}/${fallbackModel.id}`,
-		]);
-		expect(session.model?.provider).toBe(fallbackModel.provider);
-		expect(session.model?.id).toBe(fallbackModel.id);
 	});
 	it("suppresses cooled selectors and lazily reverts to the role primary after cooldown expiry", async () => {
 		const primaryModel = getBundledModel("anthropic", "claude-sonnet-4-5");
@@ -8873,7 +8888,7 @@ describe("AgentSession retry fallback", () => {
 	 * refresh supplies. `publishVariant` stands in for that refresh writing the row.
 	 */
 	async function hydrateCopilotCacheWithoutVariant(dir: TempDir, auth: AuthStorage) {
-		const cachedPair = copilotLongContextPair("gpt-5.6-terra");
+		const cachedPair = copilotLongContextPair("gpt-5.6-luna");
 		const laterPair = copilotLongContextPair("gpt-5.6-sol");
 		auth.keys.setRuntime("github-copilot", "ghp_startup_validation_token");
 		const cacheDbPath = path.join(dir.path(), "models.db");

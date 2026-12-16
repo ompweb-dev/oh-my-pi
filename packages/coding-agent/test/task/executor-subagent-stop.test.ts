@@ -189,6 +189,7 @@ function createHarness(args: {
 			wakeObserver = observer;
 		},
 		trackIrcReply: () => {},
+		ownContinuations: () => () => {},
 		extensionRunner: {
 			// The executor wires the runner it finds on the session during setup
 			// (`initialize` + `onError` + a `session_start` emit) before it can
@@ -291,12 +292,19 @@ function createHarness(args: {
 }
 
 function mockCreateAgentSession(session: AgentSession): void {
-	vi.spyOn(sdkModule, "createAgentSession").mockResolvedValue({
-		session,
-		extensionsResult: {} as unknown as LoadExtensionsResult,
-		setToolUIContext: () => {},
-		eventBus: new EventBus(),
-	} as CreateAgentSessionResult);
+	// The real SDK registers the child under its agent id while creating it,
+	// after the executor reserved that id for the launch. Registering before
+	// `runSubprocess` instead makes the launch reservation refuse the spawn.
+	vi.spyOn(sdkModule, "createAgentSession").mockImplementation(async options => {
+		const id = options.agentId;
+		if (id) registerRunning(id, session);
+		return {
+			session,
+			extensionsResult: {} as unknown as LoadExtensionsResult,
+			setToolUIContext: () => {},
+			eventBus: new EventBus(),
+		} as CreateAgentSessionResult;
+	});
 }
 
 function registerRunning(id: string, session: AgentSession): void {
@@ -343,7 +351,6 @@ describe("runSubprocess subagent_stop", () => {
 			onPrompt: call => call.yieldTerminal({ report: call.text }),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -372,7 +379,6 @@ describe("runSubprocess subagent_stop", () => {
 			},
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -416,7 +422,6 @@ describe("runSubprocess subagent_stop", () => {
 			},
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -447,7 +452,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async (_event, callIndex) => (callIndex === 1 ? { decision: "block" } : undefined),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		await runSubprocess(baseOptions(id));
 
@@ -473,7 +477,6 @@ describe("runSubprocess subagent_stop", () => {
 			},
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -507,7 +510,6 @@ describe("runSubprocess subagent_stop", () => {
 			},
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -540,7 +542,6 @@ describe("runSubprocess subagent_stop", () => {
 			},
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -565,7 +566,6 @@ describe("runSubprocess subagent_stop", () => {
 			},
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -588,7 +588,6 @@ describe("runSubprocess subagent_stop", () => {
 				onPrompt: call => call.report("prose result"),
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess(baseOptions(id));
 
@@ -609,7 +608,6 @@ describe("runSubprocess subagent_stop", () => {
 					callIndex === 1 ? { decision: "block", reason: "not done" } : undefined,
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess(baseOptions(id));
 
@@ -637,7 +635,6 @@ describe("runSubprocess subagent_stop", () => {
 					callIndex === 1 ? { decision: "block", reason: "not done" } : undefined,
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess(baseOptions(id));
 
@@ -661,7 +658,6 @@ describe("runSubprocess subagent_stop", () => {
 					callIndex === 1 ? { decision: "block", reason: "not done" } : undefined,
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess(baseOptions(id));
 
@@ -679,7 +675,6 @@ describe("runSubprocess subagent_stop", () => {
 				onPrompt: call => call.report(call.promptIndex === 1 ? '{"ok":true}' : ""),
 			});
 			mockCreateAgentSession(completion.session);
-			registerRunning("FallbackCompletion", completion.session);
 			const completed = await runSubprocess({ ...baseOptions("FallbackCompletion"), outputSchema });
 
 			expect(completion.events).toHaveLength(1);
@@ -691,7 +686,6 @@ describe("runSubprocess subagent_stop", () => {
 				onPrompt: call => call.report("not json"),
 			});
 			mockCreateAgentSession(prose.session);
-			registerRunning("FallbackProse", prose.session);
 			const failed = await runSubprocess({ ...baseOptions("FallbackProse"), outputSchema });
 
 			expect(prose.events).toHaveLength(0);
@@ -713,7 +707,6 @@ describe("runSubprocess subagent_stop", () => {
 				const id = "SectionsOffered";
 				const harness = createHarness({ hasStopHandlers: true, onPrompt: submitSectionsThenStall });
 				mockCreateAgentSession(harness.session);
-				registerRunning(id, harness.session);
 
 				const result = await runSubprocess(baseOptions(id));
 
@@ -733,7 +726,6 @@ describe("runSubprocess subagent_stop", () => {
 						callIndex === 1 ? { decision: "block", reason: "not done" } : undefined,
 				});
 				mockCreateAgentSession(harness.session);
-				registerRunning(id, harness.session);
 
 				const result = await runSubprocess(baseOptions(id));
 
@@ -758,7 +750,6 @@ describe("runSubprocess subagent_stop", () => {
 						callIndex === 1 ? { decision: "block", reason: "not done" } : undefined,
 				});
 				mockCreateAgentSession(harness.session);
-				registerRunning(id, harness.session);
 
 				const result = await runSubprocess(baseOptions(id));
 
@@ -780,7 +771,6 @@ describe("runSubprocess subagent_stop", () => {
 					onStop: async () => ({ decision: "block", reason: "not done" }),
 				});
 				mockCreateAgentSession(harness.session);
-				registerRunning(id, harness.session);
 
 				const result = await runSubprocess({ ...baseOptions(id), signal: controller.signal });
 
@@ -811,7 +801,6 @@ describe("runSubprocess subagent_stop", () => {
 					},
 				});
 				mockCreateAgentSession(harness.session);
-				registerRunning(id, harness.session);
 
 				const result = await runSubprocess({
 					...baseOptions(id),
@@ -873,7 +862,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async (_event, callIndex) => (callIndex === 1 ? { decision: "block", reason: "redo" } : undefined),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -898,7 +886,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async (_event, callIndex) => (callIndex === 1 ? { decision: "block", reason: "redo" } : undefined),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -926,7 +913,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async (_event, callIndex) => (callIndex === 1 ? { decision: "block", reason: "redo it" } : undefined),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -964,7 +950,6 @@ describe("runSubprocess subagent_stop", () => {
 				callIndex === 1 ? { decision: "block", reason: "redo both" } : undefined,
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -1006,7 +991,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async (_event, callIndex) => (callIndex === 1 ? { decision: "block", reason: "redo" } : undefined),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess({ ...baseOptions(id), outputSchema });
 
@@ -1024,7 +1008,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async () => ({ continue: true, additionalContext: "again" }),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -1045,7 +1028,6 @@ describe("runSubprocess subagent_stop", () => {
 				callIndex <= refusals ? { decision: "block", reason: `refusal ${callIndex}` } : undefined,
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -1077,7 +1059,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async (_event, callIndex) => verdicts[callIndex - 1],
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -1099,7 +1080,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async () => ({ decision: "block", reason: "not done" }),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess({
 			...baseOptions(id),
@@ -1131,7 +1111,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async () => ({ decision: "block", reason: "not done" }),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess(baseOptions(id));
 
@@ -1159,7 +1138,6 @@ describe("runSubprocess subagent_stop", () => {
 			onPrompt: call => call.yieldTerminal({ report: "ACCEPTED-PAYLOAD" }),
 		});
 		mockCreateAgentSession(acceptedRun.session);
-		registerRunning(id, acceptedRun.session);
 
 		const first = await runSubprocess(baseOptions(id));
 		expect(first.exitCode).toBe(0);
@@ -1216,7 +1194,6 @@ describe("runSubprocess subagent_stop", () => {
 			},
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 		const controller = new AbortController();
 
 		const run = runSubprocess({ ...baseOptions(id), signal: controller.signal });
@@ -1250,7 +1227,6 @@ describe("runSubprocess subagent_stop", () => {
 			onStop: async () => ({ decision: "block", reason: "not done" }),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 
 		const result = await runSubprocess({ ...baseOptions(id), signal: controller.signal });
 
@@ -1330,7 +1306,6 @@ describe("runSubprocess subagent_stop", () => {
 			onPrompt: call => call.yieldTerminal({ report: call.text }),
 		});
 		mockCreateAgentSession(harness.session);
-		registerRunning(id, harness.session);
 		await runSubprocess(baseOptions(id));
 
 		const finish = harness.wakeObserver()?.([
@@ -1364,7 +1339,6 @@ describe("runSubprocess subagent_stop", () => {
 				onPrompt: call => call.report("final answer"),
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess({ ...baseOptions(id), outputSchema: undefined });
 
@@ -1386,7 +1360,6 @@ describe("runSubprocess subagent_stop", () => {
 					callIndex === 1 ? { decision: "block", reason: "keep going" } : undefined,
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess({ ...baseOptions(id), outputSchema: undefined });
 
@@ -1413,7 +1386,6 @@ describe("runSubprocess subagent_stop", () => {
 				onStop: async (_event, callIndex) => (callIndex === 1 ? { decision: "block" } : undefined),
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess({ ...baseOptions(id), outputSchema: undefined });
 
@@ -1437,7 +1409,6 @@ describe("runSubprocess subagent_stop", () => {
 					callIndex === 1 ? { decision: "block", reason: "not done" } : undefined,
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess({ ...baseOptions(id), outputSchema: undefined });
 
@@ -1462,7 +1433,6 @@ describe("runSubprocess subagent_stop", () => {
 				onPrompt: () => {},
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess({ ...baseOptions(id), outputSchema: undefined });
 
@@ -1483,7 +1453,6 @@ describe("runSubprocess subagent_stop", () => {
 					callIndex === 1 ? { decision: "block", reason: "finish it" } : undefined,
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess({ ...baseOptions(id), outputSchema: undefined });
 
@@ -1511,7 +1480,6 @@ describe("runSubprocess subagent_stop", () => {
 				},
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess({
 				...baseOptions(id),
@@ -1545,7 +1513,6 @@ describe("runSubprocess subagent_stop", () => {
 				onStop: async () => ({ decision: "block", reason: "not done" }),
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess({
 				...baseOptions(id),
@@ -1581,7 +1548,6 @@ describe("runSubprocess subagent_stop", () => {
 						: { decision: "block", reason: "not done" },
 			});
 			mockCreateAgentSession(harness.session);
-			registerRunning(id, harness.session);
 
 			const result = await runSubprocess({
 				...baseOptions(id),

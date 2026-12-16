@@ -3,8 +3,12 @@
  *
  * Loads project-level Claude Code configuration from `.claude` directories:
  * MCP servers (`.claude/.mcp.json`, `.claude/mcp.json`), `.claude/CLAUDE.md`,
- * skills (`.claude/skills`, walking up to the repo root), and slash commands
- * (`.claude/commands`). Claude Code's user-level config (`~/.claude`) is not read.
+ * settings (`.claude/settings.json`), skills (`.claude/skills`, walking up to
+ * the repo root), and slash commands (`.claude/commands`). User-level skills
+ * (`~/.claude/skills`, honoring `CLAUDE_CONFIG_DIR`) are also reported, at
+ * `user` level; whether they are admitted is the caller's toggle
+ * (`skills.enableClaudeUser`, off by default), not this provider's. Other
+ * user-level Claude Code config is not read.
  * Priority: 80 (tool-specific, below builtin but above shared standards)
  */
 import * as path from "node:path";
@@ -13,9 +17,11 @@ import { registerProvider } from "../capability";
 import { type ContextFile, contextFileCapability } from "../capability/context-file";
 import { readFile } from "../capability/fs";
 import { type MCPServer, mcpCapability } from "../capability/mcp";
+import { type Settings, settingsCapability } from "../capability/settings";
 import { type Skill, skillCapability } from "../capability/skill";
 import { type SlashCommand, slashCommandCapability } from "../capability/slash-command";
 import type { LoadContext, LoadResult } from "../capability/types";
+import { resolveClaudePaths } from "../config/claude-paths";
 import { settings } from "../config/settings";
 import { cfgCommandsEnableClaudeProject } from "../extensibility/settings";
 import { calculateDepth, createSourceMeta, expandEnvVarsDeep, loadFilesFromDir, scanSkillsFromDir } from "./helpers";
@@ -91,6 +97,31 @@ async function loadContextFiles(ctx: LoadContext): Promise<LoadResult<ContextFil
 }
 
 // =============================================================================
+// Settings (.claude/settings.json)
+// =============================================================================
+
+async function loadSettings(ctx: LoadContext): Promise<LoadResult<Settings>> {
+	const settingsPath = path.join(ctx.cwd, CONFIG_DIR, "settings.json");
+	const content = await readFile(settingsPath);
+	if (content === null) return { items: [], warnings: [] };
+	const data = tryParseJson<Record<string, unknown>>(content);
+	if (!data || typeof data !== "object" || Array.isArray(data)) {
+		return { items: [], warnings: [`Failed to parse JSON in ${settingsPath}`] };
+	}
+	return {
+		items: [
+			{
+				path: settingsPath,
+				data,
+				level: "project",
+				_source: createSourceMeta(PROVIDER_ID, settingsPath, "project"),
+			},
+		],
+		warnings: [],
+	};
+}
+
+// =============================================================================
 // Skills
 // =============================================================================
 
@@ -115,6 +146,18 @@ async function loadSkills(ctx: LoadContext): Promise<LoadResult<Skill>> {
 		current = parent;
 	}
 
+	// User-level skills come last so a project skill of the same name is
+	// admitted first and keeps the bare name. Admission itself is gated by
+	// `skills.enableClaudeUser` in `loadSkills`; reporting them here keeps
+	// that toggle (and diagnostics) able to see what it is filtering.
+	projectScans.push(
+		scanSkillsFromDir(ctx, {
+			dir: path.join(resolveClaudePaths(ctx.home).configDir, "skills"),
+			providerId: PROVIDER_ID,
+			level: "user",
+		}),
+	);
+
 	const items: Skill[] = [];
 	const warnings: string[] = [];
 	for (const projectResult of await Promise.allSettled(projectScans)) {
@@ -122,7 +165,7 @@ async function loadSkills(ctx: LoadContext): Promise<LoadResult<Skill>> {
 			items.push(...projectResult.value.items);
 			warnings.push(...(projectResult.value.warnings ?? []));
 		} else if (!isMissingDirectoryError(projectResult.reason)) {
-			warnings.push(`Failed to scan Claude project skills: ${String(projectResult.reason)}`);
+			warnings.push(`Failed to scan Claude skills: ${String(projectResult.reason)}`);
 		}
 	}
 
@@ -210,10 +253,18 @@ registerProvider<ContextFile>(contextFileCapability.id, {
 	load: loadContextFiles,
 });
 
+registerProvider<Settings>(settingsCapability.id, {
+	id: PROVIDER_ID,
+	displayName: DISPLAY_NAME,
+	description: "Load settings from .claude/settings.json",
+	priority: PRIORITY,
+	load: loadSettings,
+});
+
 registerProvider<Skill>(skillCapability.id, {
 	id: PROVIDER_ID,
 	displayName: DISPLAY_NAME,
-	description: "Load skills from .claude/skills/*/SKILL.md",
+	description: "Load skills from .claude/skills/*/SKILL.md and ~/.claude/skills/*/SKILL.md",
 	priority: PRIORITY,
 	load: loadSkills,
 });

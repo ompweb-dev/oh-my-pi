@@ -239,7 +239,6 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		});
 		const { session } = await createAgentSession({
 			...buildSessionOptions("runtime-provider/runtime-model"),
-			settings: Settings.isolated({ "async.enabled": false }),
 			toolNames: ["task"],
 			inheritedSessionAgents: [modelAgent],
 		});
