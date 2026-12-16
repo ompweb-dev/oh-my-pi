@@ -69,8 +69,6 @@ c_math! {
 	log1p(x: f64) -> f64;
 	log2(x: f64) -> f64;
 	logf(x: f32) -> f32;
-	nearbyint(x: f64) -> f64;
-	nearbyintf(x: f32) -> f32;
 	pow(x: f64, y: f64) -> f64;
 	powf(x: f32, y: f32) -> f32;
 	remainder(x: f64, y: f64) -> f64;
@@ -90,6 +88,19 @@ c_math! {
 	tanhf(x: f32) -> f32;
 	trunc(x: f64) -> f64;
 	truncf(x: f32) -> f32;
+}
+
+/// `nearbyint`, which the `libm` crate does not provide; `rint` differs only
+/// in raising `FE_INEXACT`, which nothing here observes.
+#[unsafe(no_mangle)]
+extern "C" fn nearbyint(x: f64) -> f64 {
+	libm::rint(x)
+}
+
+/// `f32` [`nearbyint`].
+#[unsafe(no_mangle)]
+extern "C" fn nearbyintf(x: f32) -> f32 {
+	libm::rintf(x)
 }
 
 /// GNU `sincos`, which LLVM emits for a `sin` and a `cos` of the same value.
