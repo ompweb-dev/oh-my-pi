@@ -277,17 +277,15 @@ describe("tool caller provenance", () => {
 			const created = await createAgentSession(options);
 			const read = created.session.agent.state.tools.find(tool => tool.name === "read");
 			if (!read) throw new Error("Expected read tool");
-			const wrapped: AgentTool = {
-				...read,
-				execute(toolCallId, params, signal, onUpdate, context) {
-					callers.push(context?.caller);
-					retryRoles.push(created.session.sessionManager.getLastModelChangeRole({ skipEphemeral: true }));
-					return read.execute.call(read, toolCallId, params, signal, onUpdate, context);
-				},
+			// Patch the registry tool in place: the session reapplies its roster
+			// from the registry on a head fold (model swap, revival), discarding
+			// any wrapper installed through `agent.setTools`.
+			const execute = read.execute.bind(read);
+			read.execute = (toolCallId, params, signal, onUpdate, context) => {
+				callers.push(context?.caller);
+				retryRoles.push(created.session.sessionManager.getLastModelChangeRole({ skipEphemeral: true }));
+				return execute(toolCallId, params, signal, onUpdate, context);
 			};
-			created.session.agent.setTools(
-				created.session.agent.state.tools.map(tool => (tool === read ? wrapped : tool)),
-			);
 			return created;
 		});
 		const agent: AgentDefinition = {
@@ -504,16 +502,13 @@ Read the probe file.`,
 			created.session.agent.streamFn = model.stream;
 			const read = created.session.agent.state.tools.find(tool => tool.name === "read");
 			if (!read) throw new Error(`Expected read tool for ${id}`);
-			const wrapped: AgentTool = {
-				...read,
-				execute(toolCallId, params, signal, onUpdate, context) {
-					callers.push(context?.caller);
-					return read.execute.call(read, toolCallId, params, signal, onUpdate, context);
-				},
+			// In place, as above: a roster reapply on revival would discard a
+			// `setTools` wrapper but reuses this registry tool instance.
+			const execute = read.execute.bind(read);
+			read.execute = (toolCallId, params, signal, onUpdate, context) => {
+				callers.push(context?.caller);
+				return execute(toolCallId, params, signal, onUpdate, context);
 			};
-			created.session.agent.setTools(
-				created.session.agent.state.tools.map(tool => (tool === read ? wrapped : tool)),
-			);
 			creations.push({
 				id,
 				parentAgentId: options.parentAgentId,

@@ -2354,21 +2354,27 @@ describe("cold revival replays the system prompt the last request sent", () => {
 		const invokeProbe = async (session: AgentSession, id: string) => {
 			const mock = createMockModel({
 				provider: "anthropic",
-				responses: [{ content: [{ type: "toolCall", id, name: "read", arguments: {} }] }, { content: ["done"] }],
+				responses: [
+					{ content: [{ type: "toolCall", id, name: "read", arguments: { path: "missing.txt" } }] },
+					{ content: ["done"] },
+				],
 			});
-			const probe: AgentTool = {
-				name: "read",
-				label: "Read",
-				description: "Capture revived provenance",
-				parameters: type({}),
-				async execute(_id, _args, _signal, _update, context) {
-					callers.push(context?.caller);
-					return { content: [{ type: "text", text: "ok" }] };
-				},
+			const read = session.agent.state.tools.find(tool => tool.name === "read");
+			if (!read) throw new Error("Expected read tool on revived session");
+			// Patch the registry tool in place and restore it after: warm revival
+			// reapplies the roster from the registry on the next head fold,
+			// discarding a probe installed through `agent.setTools`.
+			const execute = read.execute.bind(read);
+			read.execute = async (_id, _args, _signal, _update, context) => {
+				callers.push(context?.caller);
+				return { content: [{ type: "text", text: "ok" }] };
 			};
-			session.agent.setTools([probe]);
 			session.agent.streamFn = mock.stream;
-			await session.prompt("follow-up");
+			try {
+				await session.prompt("follow-up");
+			} finally {
+				read.execute = execute;
+			}
 		};
 		try {
 			const cold = localSession(await lifecycle.ensureLive(ref.id));

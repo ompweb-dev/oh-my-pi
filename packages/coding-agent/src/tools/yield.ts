@@ -554,7 +554,11 @@ export class YieldTool implements AgentTool<TSchema, YieldDetails> {
 		if (!isRecord(params)) throw new Error("yield arguments must be an object");
 		const raw = params;
 		const workPoolItems = this.#workPoolItems();
-		assertSupportedRootFields(this.parameters, raw);
+		// An active batch is authoritative even on a session whose yield tool was
+		// not constructed as a pooled worker's (items installed by a follow-up
+		// turn): its keyed submissions must not be refused as unsupported fields.
+		// The advertised schema stays the construction-time one (see `parameters`).
+		assertSupportedRootFields(workPoolItems.length > 0 ? WORK_POOL_YIELD_PARAMETERS : this.parameters, raw);
 		if (this.#workPoolWorker && workPoolItems.length === 0) {
 			throw new Error(
 				"No workpool batch is active, so there is no item to submit; nothing was submitted. Wait for the next batch message.",
