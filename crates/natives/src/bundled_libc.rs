@@ -88,6 +88,50 @@ c_math! {
 	tanhf(x: f32) -> f32;
 	trunc(x: f64) -> f64;
 	truncf(x: f32) -> f32;
+	acoshf(x: f32) -> f32;
+	asinf(x: f32) -> f32;
+	asinhf(x: f32) -> f32;
+	atanf(x: f32) -> f32;
+	coshf(x: f32) -> f32;
+	erf(x: f64) -> f64;
+	erfc(x: f64) -> f64;
+	erfcf(x: f32) -> f32;
+	erff(x: f32) -> f32;
+	exp2f(x: f32) -> f32;
+	exp10(x: f64) -> f64;
+	exp10f(x: f32) -> f32;
+	expm1f(x: f32) -> f32;
+	fdim(x: f64, y: f64) -> f64;
+	fdimf(x: f32, y: f32) -> f32;
+	ilogb(x: f64) -> c_int;
+	ilogbf(x: f32) -> c_int;
+	j0(x: f64) -> f64;
+	j0f(x: f32) -> f32;
+	j1(x: f64) -> f64;
+	j1f(x: f32) -> f32;
+	jn(n: c_int, x: f64) -> f64;
+	jnf(n: c_int, x: f32) -> f32;
+	ldexp(x: f64, n: c_int) -> f64;
+	ldexpf(x: f32, n: c_int) -> f32;
+	lgamma(x: f64) -> f64;
+	lgammaf(x: f32) -> f32;
+	log1pf(x: f32) -> f32;
+	log2f(x: f32) -> f32;
+	nextafter(x: f64, y: f64) -> f64;
+	nextafterf(x: f32, y: f32) -> f32;
+	roundeven(x: f64) -> f64;
+	roundevenf(x: f32) -> f32;
+	scalbn(x: f64, n: c_int) -> f64;
+	scalbnf(x: f32, n: c_int) -> f32;
+	sinhf(x: f32) -> f32;
+	tgamma(x: f64) -> f64;
+	tgammaf(x: f32) -> f32;
+	y0(x: f64) -> f64;
+	y0f(x: f32) -> f32;
+	y1(x: f64) -> f64;
+	y1f(x: f32) -> f32;
+	yn(n: c_int, x: f64) -> f64;
+	ynf(n: c_int, x: f32) -> f32;
 }
 
 /// `nearbyint`, which the `libm` crate does not provide; `rint` differs only
@@ -101,6 +145,103 @@ extern "C" fn nearbyint(x: f64) -> f64 {
 #[unsafe(no_mangle)]
 extern "C" fn nearbyintf(x: f32) -> f32 {
 	libm::rintf(x)
+}
+
+
+/// `frexp`, whose exponent out-parameter the `libm` crate returns instead.
+///
+/// # Safety
+/// `exp` must be valid for writes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn frexp(x: f64, exp: *mut c_int) -> f64 {
+	let (frac, e) = libm::frexp(x);
+	// SAFETY: caller passes a writable `exp`.
+	unsafe { exp.write(e) };
+	frac
+}
+
+/// `f32` [`frexp`].
+///
+/// # Safety
+/// `exp` must be valid for writes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn frexpf(x: f32, exp: *mut c_int) -> f32 {
+	let (frac, e) = libm::frexpf(x);
+	// SAFETY: caller passes a writable `exp`.
+	unsafe { exp.write(e) };
+	frac
+}
+
+/// `modf`, whose integral-part out-parameter the `libm` crate returns instead.
+///
+/// # Safety
+/// `iptr` must be valid for writes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn modf(x: f64, iptr: *mut f64) -> f64 {
+	let (frac, int) = libm::modf(x);
+	// SAFETY: caller passes a writable `iptr`.
+	unsafe { iptr.write(int) };
+	frac
+}
+
+/// `f32` [`modf`].
+///
+/// # Safety
+/// `iptr` must be valid for writes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn modff(x: f32, iptr: *mut f32) -> f32 {
+	let (frac, int) = libm::modff(x);
+	// SAFETY: caller passes a writable `iptr`.
+	unsafe { iptr.write(int) };
+	frac
+}
+
+/// `remquo`, whose quotient out-parameter the `libm` crate returns instead.
+///
+/// # Safety
+/// `quo` must be valid for writes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn remquo(x: f64, y: f64, quo: *mut c_int) -> f64 {
+	let (rem, q) = libm::remquo(x, y);
+	// SAFETY: caller passes a writable `quo`.
+	unsafe { quo.write(q) };
+	rem
+}
+
+/// `f32` [`remquo`].
+///
+/// # Safety
+/// `quo` must be valid for writes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn remquof(x: f32, y: f32, quo: *mut c_int) -> f32 {
+	let (rem, q) = libm::remquof(x, y);
+	// SAFETY: caller passes a writable `quo`.
+	unsafe { quo.write(q) };
+	rem
+}
+
+/// `lgamma_r`, whose sign out-parameter the `libm` crate returns instead.
+///
+/// # Safety
+/// `sign` must be valid for writes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lgamma_r(x: f64, sign: *mut c_int) -> f64 {
+	let (value, s) = libm::lgamma_r(x);
+	// SAFETY: caller passes a writable `sign`.
+	unsafe { sign.write(s) };
+	value
+}
+
+/// `f32` [`lgamma_r`].
+///
+/// # Safety
+/// `sign` must be valid for writes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lgammaf_r(x: f32, sign: *mut c_int) -> f32 {
+	let (value, s) = libm::lgammaf_r(x);
+	// SAFETY: caller passes a writable `sign`.
+	unsafe { sign.write(s) };
+	value
 }
 
 /// GNU `sincos`, which LLVM emits for a `sin` and a `cos` of the same value.
