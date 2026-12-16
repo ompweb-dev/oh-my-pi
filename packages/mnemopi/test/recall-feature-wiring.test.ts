@@ -12,6 +12,10 @@ import {
 import { VeracityConsolidator } from "@oh-my-pi/pi-mnemopi/core/veracity-consolidation";
 import { currentLoopPhase, logger, TempDir } from "@oh-my-pi/pi-utils";
 
+function tempDbPath(): string {
+	return TempDir.createSync().join("mnemopi.db");
+}
+
 function seedBackfill(writer: Mnemopi): string {
 	const id = writer.remember("Our primary database keeps the billing ledger", { veracity: "stated" });
 	writer.beam.extractAndStoreFacts("PostgreSQL runs the billing ledger", 0, id);

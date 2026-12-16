@@ -1,4 +1,7 @@
 import { Database } from "bun:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import {
 	forget,
@@ -23,6 +26,10 @@ import { openDatabase } from "@oh-my-pi/pi-mnemopi/db";
 import { environment, isolatedDataDir, owned } from "./helpers/Umnemopi1";
 
 afterEach(resetDefaultInstanceForTests);
+
+function tempRoot(): string {
+	return mkdtempSync(join(tmpdir(), "mnemopi-facade-"));
+}
 isolatedDataDir();
 
 describe("Mnemopi facade", () => {
