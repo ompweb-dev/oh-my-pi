@@ -147,7 +147,6 @@ extern "C" fn nearbyintf(x: f32) -> f32 {
 	libm::rintf(x)
 }
 
-
 /// `frexp`, whose exponent out-parameter the `libm` crate returns instead.
 ///
 /// # Safety
