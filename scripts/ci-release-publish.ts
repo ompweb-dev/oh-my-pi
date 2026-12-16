@@ -484,9 +484,17 @@ function publishTargetJob(target: PublishTarget, packLocks: KeyedMutex): Publish
 			packDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-pack-"));
 			const destination = packDir;
 			// The tarball lands in a private temp dir, so the lock only needs to cover packing.
-			const result = await packLocks(target.packLock, () =>
+			// `bun pm pack` intermittently segfaults loading the native addon in
+			// prepack (gen:bundle); a retry in a fresh process succeeds.
+			let result = await packLocks(target.packLock, () =>
 				$`bun pm pack --quiet --destination ${destination}`.cwd(dir).quiet().nothrow(),
 			);
+			for (let attempt = 0; result.exitCode === 139 && attempt < 2; attempt++) {
+				log(`bun pm pack segfaulted for ${name}; retrying`);
+				result = await packLocks(target.packLock, () =>
+					$`bun pm pack --quiet --destination ${destination}`.cwd(dir).quiet().nothrow(),
+				);
+			}
 			const packOutput = `${result.stdout.toString()}${result.stderr.toString()}`.trim();
 			if (result.exitCode !== 0) {
 				if (packOutput) log(packOutput);

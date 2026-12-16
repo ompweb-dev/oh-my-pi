@@ -832,7 +832,7 @@ describe("AgentSession prewalk", () => {
 		const primary = modelOrThrow("claude-sonnet-4-5");
 		const target = modelOrThrow("claude-sonnet-4-6");
 
-		const failingTodoTool: AgentTool<typeof todoToolSchema, undefined> = {
+		const failingTodoTool = {
 			...todoTool,
 			async execute() {
 				return {
@@ -841,7 +841,7 @@ describe("AgentSession prewalk", () => {
 					isError: true,
 				};
 			},
-		};
+		} as AgentTool;
 		const mock = createMockModel({
 			responses: [toolCall("t1", "record"), toolCall("t2", "todo"), toolCall("t3", "write"), { content: ["done"] }],
 		});

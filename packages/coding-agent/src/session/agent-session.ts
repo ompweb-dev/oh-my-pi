@@ -16728,7 +16728,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#retry();
 	}
 
-	async #retry(options?: Pick<PromptOptions, "workPoolYieldItems" | "onTurnAdmitted">): Promise<boolean> {
+	async #retry(
+		options?: Pick<PromptOptions, "workPoolYieldItems" | "onTurnAdmitted"> & { replayTools?: boolean },
+	): Promise<boolean> {
 		if (this.#turnGate.held) await this.whenTurnAdmissible("user");
 		const didRetry = await this.#recovery.retry(this.#prunedTerminalFailure, options);
 		// A manual retry is the user resuming the run they interrupted, so it lifts the
@@ -16759,12 +16761,19 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * a model, or with nothing left unfinished.
 	 */
 	async restoreInterruptedTurn(
-		options?: Pick<PromptOptions, "workPoolYieldItems" | "onTurnAdmitted">,
+		options?: Pick<PromptOptions, "workPoolYieldItems" | "onTurnAdmitted"> & {
+			/** Subagents going on as background jobs, by the id of the cut-off call that spawned them. */
+			continuing?: ContinuingSubagents;
+		},
 	): Promise<boolean> {
 		const branch = this.sessionManager.getBranch();
 		if (this.isStreaming || !hasRestorableTurn(branch)) return false;
 		const model = this.model;
 		if (!model) return false;
+		// Only the last batch's continuing subagents block a replay (and are named):
+		// a stale entry from an earlier batch spawns nothing a second time.
+		const continuingIds = options?.continuing ? continuingFromLastBatch(branch, options.continuing) : [];
+		const replayTools = continuingIds.length === 0 && !lastBatchStarted(branch);
 		const abort = createInterruptedTurnAbortMessage(
 			branch,
 			{ api: model.api, provider: model.provider, model: model.id },
@@ -16773,9 +16782,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (abort) {
 			for (const result of createInterruptedToolResults(branch)) this.sessionManager.appendMessage(result);
 			this.sessionManager.appendMessage(abort);
+		}
+		if (continuingIds.length > 0) {
+			const notice = prompt.render(restoredSubagentsTemplate, { ids: continuingIds });
+			// A restore that died before its turn ran left this notice at the tail;
+			// naming the same subagents again would only repeat it in context.
+			const alreadyNoted = branch.some(
+				entry =>
+					entry.type === "custom_message" &&
+					entry.customType === RESTORED_SUBAGENTS_MESSAGE_TYPE &&
+					entry.content === notice,
+			);
+			if (!alreadyNoted) {
+				this.sessionManager.appendCustomMessageEntry(
+					RESTORED_SUBAGENTS_MESSAGE_TYPE,
+					notice,
+					false,
+					{ ids: continuingIds },
+					"agent",
+				);
+			}
+		}
+		if (abort || continuingIds.length > 0) {
 			this.replaceMessagesFromSessionContext(this.buildDisplaySessionContext().messages);
 		}
-		return this.#retry(options);
+		const { continuing: _continuing, ...retryOptions } = options ?? {};
+		return this.#retry({ ...retryOptions, replayTools });
 	}
 
 	// =========================================================================

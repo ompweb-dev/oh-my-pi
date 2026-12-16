@@ -3342,6 +3342,7 @@ async function driveSessionToResult(
 		solutionSpace,
 		onPromptBusy,
 		restore,
+		continuing,
 		steps,
 		stepReports,
 		outputSchema,
@@ -3499,7 +3500,7 @@ async function driveSessionToResult(
 						// No prompt to admit: a restored turn is continued by the session itself, which installs its
 						// contract and attaches its monitor once the turn gate admits it (the interrupted-turn retry
 						// cancels any hold, as a user's resume does).
-						const restoreOptions = { workPoolYieldItems, onTurnAdmitted: promptOwnership?.attach };
+						const restoreOptions = { workPoolYieldItems, continuing, onTurnAdmitted: promptOwnership?.attach };
 						if (!(await awaitAbortable(session.restoreInterruptedTurn(restoreOptions)))) {
 							// Nothing to go on with: the run's reminders drive this idle session under its contract.
 							await awaitAbortable(session.whenTurnAdmissible("background", abortSignal));

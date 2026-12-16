@@ -259,7 +259,7 @@ describe("restoreSession (omp --restore)", () => {
 		} as unknown as AgentSession;
 
 		expect((await restoreSession(session)).subagents).toEqual(["Cut", "Kid"]);
-		expect(restoreTurn).toHaveBeenCalledWith({ call_cut: ["Cut"] });
+		expect(restoreTurn).toHaveBeenCalledWith({ continuing: { call_cut: ["Cut"] } });
 		await Promise.all([manager.getJob("Cut")!.promise, manager.getJob("Kid")!.promise]);
 		const continuing = Object.fromEntries(followUp.mock.calls.map(([options]) => [options.id, options.continuing]));
 		expect(continuing).toEqual({ Cut: { call_kid: ["Kid"] }, Kid: {} });

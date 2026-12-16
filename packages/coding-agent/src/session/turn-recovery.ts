@@ -4158,7 +4158,8 @@ export class TurnRecovery {
 	): Promise<boolean> {
 		if (this.#host.isStreaming() || this.#host.isCompacting() || this.isRetrying) return false;
 
-		const replayTools = options?.replayTools !== false;
+		const { replayTools: replay, ...continueOptions } = options ?? {};
+		const replayTools = replay !== false;
 		const messages = this.#host.agent.state.messages;
 		const activeTurnEnd = prunedTerminalFailure ? undefined : retryableAssistantTurnEnd(messages);
 		if (activeTurnEnd !== undefined) {
@@ -4190,7 +4191,7 @@ export class TurnRecovery {
 		this.#retryAttempt = 0;
 
 		// Re-attempt the turn
-		this.#host.scheduleAgentContinue({ source: "manual-retry", delayMs: 1, claim: "user", ...options });
+		this.#host.scheduleAgentContinue({ source: "manual-retry", delayMs: 1, claim: "user", ...continueOptions });
 
 		return true;
 	}

@@ -105,7 +105,7 @@ export async function restoreSession(session: AgentSession, options: RestoreOpti
 		for (const revival of revivals) await startRevival(session, manager, revival, revivals, options);
 	}
 	if (revivals.length > 0) logger.info("Restored interrupted subagents", { ids: revivals.map(r => r.id) });
-	const turn = await session.restoreInterruptedTurn(continuingOf(MAIN_AGENT_ID, revivals));
+	const turn = await session.restoreInterruptedTurn({ continuing: continuingOf(MAIN_AGENT_ID, revivals) });
 	return { turn, subagents: revivals.map(revival => revival.id) };
 }
 
