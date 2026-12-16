@@ -44,7 +44,6 @@ import {
 	cfgPowerSleepPrevention,
 	cfgFeaturesUnexpectedStopDetection,
 	cfgRetryFallbackChains,
-	cfgProviderAppendOnlyContext,
 	cfgDefaultThinkingLevel,
 	cfgInlineToolDescriptors,
 	cfgRetryModelFallback,
@@ -167,6 +166,11 @@ const migrationCases: MigrationCase[] = [
 	[{ spelling: { autocomplete: false } }, { "spelling.autocomplete": "off" }],
 	[{ compaction: { strategy: "context-full", remoteEnabled: false } }, { "compaction.methodOrder": ["soft"] }],
 	[{ inspect_image: { mode: "on", timeoutMs: 42 } }, { "images.questionTimeoutMs": 42 }, { inspect_image: undefined }],
+	[
+		{ provider: { appendOnlyContext: "on" }, ask: { timeout: 2000 } },
+		{ "ask.timeout": 2000 },
+		{ provider: undefined },
+	],
 	// Full-size images are an opt-in under the new key: an old `autoResize: false` must not carry over.
 	[{ images: { autoResize: false } }, { "images.noAutoResize": false }, { images: { autoResize: undefined } }],
 	[{ "images.autoResize": false }, { "images.noAutoResize": false }, { "images.autoResize": undefined }],
@@ -1937,15 +1941,15 @@ describe("Settings", () => {
 		it("isolates a throwing listener so the rest still receive the value", async () => {
 			const isolated = Settings.isolated();
 			const received: string[] = [];
-			const unsubscribeThrower = cfgProviderAppendOnlyContext.listen(isolated, () => {
+			const unsubscribeThrower = cfgInlineToolDescriptors.listen(isolated, () => {
 				throw new Error("boom");
 			});
-			const unsubscribeOk = cfgProviderAppendOnlyContext.listen(isolated, value => {
+			const unsubscribeOk = cfgInlineToolDescriptors.listen(isolated, value => {
 				received.push(value);
 			});
 
 			try {
-				cfgProviderAppendOnlyContext.set(isolated, "on");
+				cfgInlineToolDescriptors.set(isolated, "on");
 				await tick();
 				expect(received).toEqual(["on"]);
 			} finally {
@@ -2103,26 +2107,21 @@ describe("Settings", () => {
 			expect(savedSettings.enabledModels).toEqual(["openai/gpt-5.2-codex"]);
 		});
 		it("reapplies runtime hooks when a later external edit wins", async () => {
-			await writeSettings({
-				provider: { appendOnlyContext: "auto" },
-			});
-
-			const settings = await Settings.init({ cwd: projectDir, agentDir });
+			await writeSettings({ inlineToolDescriptors: "auto" });
+			const settings = await init();
 			const received: string[] = [];
-			const unsubscribe = cfgProviderAppendOnlyContext.listen(settings, value => {
+			const unsubscribe = cfgInlineToolDescriptors.listen(settings, value => {
 				received.push(value);
 			});
 
 			try {
-				cfgProviderAppendOnlyContext.set(settings, "on");
+				cfgInlineToolDescriptors.set(settings, "on");
 				await tick();
-				await writeSettings({
-					provider: { appendOnlyContext: "off" },
-				});
+				await writeSettings({ inlineToolDescriptors: "off" });
 				await settings.flush();
 				await tick();
 
-				expect(cfgProviderAppendOnlyContext.get(settings)).toBe("off");
+				expect(cfgInlineToolDescriptors.get(settings)).toBe("off");
 				expect(received).toEqual(["on", "off"]);
 			} finally {
 				unsubscribe();

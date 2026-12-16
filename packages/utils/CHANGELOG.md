@@ -5,6 +5,12 @@
 ### Fixed
 
 - Fixed `pathIsWithin()` and `relativePathWithinRoot()` treating a child whose name starts with two dots, such as `..cache`, as outside its root ([#14458](https://github.com/can1357/oh-my-pi/pull/14458) by [@andrebrait](https://github.com/andrebrait))
+## [19.7.0] - 2026-12-15
+
+### Fixed
+
+- Fixed `patchInputPaths` to recognize affected files in `apply_patch` input wrapped in an `EOF` heredoc or starting with an indented file header, without mistaking patch context lines for file headers ([#22852](https://github.com/can1357/oh-my-pi/pull/22852) by [@pasquale95](https://github.com/pasquale95)).
+- Fixed an issue that prevented esbuild from bundling `@oh-my-pi/pi-utils/dirs` ([#22850](https://github.com/can1357/oh-my-pi/pull/22850) by [@pasquale95](https://github.com/pasquale95)).
 
 ## [19.6.0] - 2026-12-12
 

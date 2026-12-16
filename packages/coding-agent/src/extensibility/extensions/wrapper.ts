@@ -15,6 +15,7 @@ import { extensionTheme } from "../../ui/extensions/render-output";
 import nativeDelegationTemplate from "../../prompts/tools/native-delegation.md" with { type: "text" };
 import {
 	type ApprovalOutcome,
+	type ApprovalUI,
 	approvalRestrictions,
 	denyError,
 	extensionAnswerable,
@@ -273,19 +274,32 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		context?: AgentToolContext,
 	): Promise<AgentToolResult<TDetails, TParameters>> {
 		const secrets = context?.toolSecrets;
-		if (!secrets) return withToolApprovalScope(() => this.#execute(toolCallId, params, signal, onUpdate, context));
+		if (!secrets && !this.runner.acpToolApprovals) {
+			return withToolApprovalScope(() => this.#execute(toolCallId, params, signal, onUpdate, context));
+		}
+		// An ACP card for a call the client never saw needs a terminal update once the call settles.
+		let finishCard: ((status: "completed" | "failed") => void) | undefined;
+		let failed = true;
 		try {
 			const result = await withToolApprovalScope(() =>
 				this.#execute(
 					toolCallId,
 					params,
 					signal,
-					onUpdate && (update => onUpdate(secrets.transformResult(update, this.tool.name) as typeof update)),
+					secrets && onUpdate
+						? update => secrets.deliverUpdate(update, this.tool.name, safe => onUpdate(safe as typeof update))
+						: onUpdate,
 					context,
+					finish => {
+						finishCard = finish;
+					},
 				),
 			);
-			return secrets.transformResult(result, this.tool.name) as typeof result;
+			const delivered = secrets ? (secrets.transformResult(result, this.tool.name) as typeof result) : result;
+			failed = result.isError === true;
+			return delivered;
 		} catch (error) {
+			if (!secrets) throw error;
 			const original = toError(error);
 			const message = secrets.sanitizeText(original.message);
 			const name = secrets.sanitizeText(original.name);
@@ -302,6 +316,8 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 			safe.name = name;
 			safe.stack = stack;
 			throw safe;
+		} finally {
+			finishCard?.(failed ? "failed" : "completed");
 		}
 	}
 
@@ -313,9 +329,10 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 	async #execute(
 		toolCallId: string,
 		params: Static<TParameters>,
-		signal?: AbortSignal,
-		onUpdate?: AgentToolUpdateCallback<TDetails, TParameters>,
-		context?: AgentToolContext,
+		signal: AbortSignal | undefined,
+		onUpdate: AgentToolUpdateCallback<TDetails, TParameters> | undefined,
+		context: AgentToolContext | undefined,
+		onCardOpened?: (finish: (status: "completed" | "failed") => void) => void,
 	): Promise<AgentToolResult<TDetails, TParameters>> {
 		// The agent loop emits `tool_call` at arg-prep time (session
 		// `beforeToolCall` wiring) so a handler revision lands before access
@@ -373,6 +390,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		// matches the loop's rule for context prepared at arg-prep time.
 		let pendingAdditionalContext: string | undefined;
 		let effectiveParams = params;
+		let replacementInputProvided = false;
 		const cancelPreflight = (): void => {
 			if (!loopDispatchedToolCall) this.runner.cancelToolCallPreflight?.(toolCallId);
 		};
@@ -408,6 +426,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				// input passed to `execute` (handler-owned; not re-normalized). `computer` calls carry a
 				// synthetic {actions,pendingSafetyChecks} event input (see toolEventArgs), so none applies.
 				if (applied.input !== undefined) {
+					replacementInputProvided = true;
 					effectiveParams = applied.input as typeof params;
 				}
 			} catch (err) {
@@ -533,6 +552,10 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		}
 
 		if (approvalCheck.required) {
+			if (context?.approvalUnavailable) {
+				cancelPreflight();
+				throw new Error(`Tool "${this.tool.name}" requires approval, but ${context.approvalUnavailable}.`);
+			}
 			const scheduledCall = context?.toolCall?.toolCalls[context.toolCall.index];
 			if (
 				scheduledCall?.id === toolCallId &&
@@ -541,46 +564,74 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				await untilAborted(signal, () => this.runner.waitForToolApprovalPreview(toolCallId));
 			}
 
-			const hasUI = this.runner.hasUI();
 			const safetyChecks = pendingSafetyChecks.length > 0;
+			// Cached grants (folder and persistent choices), restricted folders and provider safety checks have
+			// no ACP permission options; they keep the session UI path.
+			const acpApprovals =
+				approvalMode !== "always-ask-cached" && resolved.source !== "restriction" && !safetyChecks
+					? this.runner.acpToolApprovals
+					: undefined;
+			const hasUI = this.runner.hasUI() || acpApprovals !== undefined;
 			// The broker reports the approval to handlers and the journal and settles it; this applies the answer.
 			// Named secrets never reach the prompt, an extension or the journal: the prompt renders the observable
 			// arguments and is redacted, `approvalCheck.reason` already is, and so is any resolution reason.
 			let outcome: ApprovalOutcome;
 			let releaseApprovalWait: (() => void) | undefined;
 			try {
-				outcome = await this.runner.approvalBroker.request(
-					hasUI ? this.runner.getUIContext() : undefined,
-					() =>
-						buildApprovalPrompt(this.tool, privateApproval ? observableArgs : resolvedArgs, {
-							reason: approvalCheck.reason,
-							sanitizeText: secrets?.sanitizeText,
-							appendix: safetyChecks
-								? ["Provider safety checks:", ...safetyCheckLines(pendingSafetyChecks, secrets?.sanitizeText)]
-								: [],
-							sessionSubject: sessionScope?.subject,
-							grants: cacheTargets,
-						}),
-					{
-						subject: {
-							sessionId: context?.sessionManager?.getSessionId() ?? "",
-							approvalId: crypto.randomUUID(),
-							toolName: this.tool.name,
-							toolCallId,
-							...(context?.parentToolCallId !== undefined && { parentToolCallId: context.parentToolCallId }),
-							...(approvalCheck.reason ? { reason: approvalCheck.reason } : {}),
-							approvalMode,
-							safetyChecks,
+				const askBroker = (ui: ApprovalUI | undefined, brokerSignal: AbortSignal | undefined) =>
+					this.runner.approvalBroker.request(
+						ui,
+						() =>
+							buildApprovalPrompt(this.tool, privateApproval ? observableArgs : resolvedArgs, {
+								reason: approvalCheck.reason,
+								sanitizeText: secrets?.sanitizeText,
+								appendix: safetyChecks
+									? [
+											"Provider safety checks:",
+											...safetyCheckLines(pendingSafetyChecks, secrets?.sanitizeText),
+										]
+									: [],
+								sessionSubject: sessionScope?.subject,
+								grants: cacheTargets,
+							}),
+						{
+							subject: {
+								sessionId: context?.sessionManager?.getSessionId() ?? "",
+								approvalId: crypto.randomUUID(),
+								toolName: this.tool.name,
+								toolCallId,
+								...(context?.parentToolCallId !== undefined && { parentToolCallId: context.parentToolCallId }),
+								...(approvalCheck.reason ? { reason: approvalCheck.reason } : {}),
+								approvalMode,
+								safetyChecks,
+							},
+							answerable: extensionAnswerable(resolved, { hasUI, safetyChecks }),
+							...(brokerSignal ? { signal: brokerSignal } : {}),
+							...(secrets && { sanitizeText: secrets.sanitizeText }),
+							onDialog: () => {
+								context?.onApprovalPrompt?.();
+								releaseApprovalWait = context?.awaitingApproval?.();
+							},
 						},
-						answerable: extensionAnswerable(resolved, { hasUI, safetyChecks }),
-						...(signal ? { signal } : {}),
-						...(secrets && { sanitizeText: secrets.sanitizeText }),
-						onDialog: () => {
-							context?.onApprovalPrompt?.();
-							releaseApprovalWait = context?.awaitingApproval?.();
-						},
-					},
-				);
+					);
+				outcome = acpApprovals
+					? await acpApprovals.request(
+							{
+								tool: this.tool,
+								toolCallId,
+								args: observableArgs,
+								cwd: this.runner.cwd,
+								loopDispatched: loopDispatchedToolCall && !inheritedLoopDispatch,
+								replacedInput: replacementInputProvided,
+								sessionGrant: sessionScope !== undefined,
+								sanitizeText: secrets?.sanitizeText,
+								signal,
+								context,
+								onCardOpened,
+							},
+							askBroker,
+						)
+					: await askBroker(hasUI ? this.runner.getUIContext() : undefined, signal);
 			} catch (err) {
 				cancelPreflight();
 				throw err;
@@ -645,11 +696,12 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 			// trigger. `sdk.ts` wraps the whole tool registry with this class whenever
 			// a runner exists.
 			result = await this.runner.runScoped(() =>
-				withFileMutationSession(this.runner.sessionId, () =>
-					this.runner.runWithExtensionIdentity(this.#extensionOwner, () =>
+				withFileMutationSession(this.runner.sessionId, () => {
+					signal?.throwIfAborted();
+					return this.runner.runWithExtensionIdentity(this.#extensionOwner, () =>
 						this.tool.execute(toolCallId, privateParams, signal, onUpdate, context),
-					),
-				),
+					);
+				}),
 			);
 		} catch (err) {
 			executionError = toError(err);

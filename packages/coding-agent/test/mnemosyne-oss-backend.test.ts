@@ -99,7 +99,7 @@ function createSession(sessionId = "session-1", entries: FakeSessionEntry[] = []
 			sessionId,
 			sessionManager: manager,
 			subscribe: () => () => {},
-			refreshBaseSystemPrompt: async () => {
+			proposeHeadRefresh: async () => {
 				data.refreshes++;
 			},
 		} as unknown as AgentSession,

@@ -330,6 +330,19 @@ function finalizeAnthropic429(message: string): () => Promise<AIError.FinalizeRe
 		});
 }
 
+/** Finalize an Anthropic-wire 503 whose gateway vetoed retries with `x-should-retry: false` (#22735). */
+function finalizeVetoed503(message: string): () => Promise<AIError.FinalizeResult> {
+	return () =>
+		AIError.finalize(
+			new AIError.AnthropicApiError(
+				503,
+				`503 {"type":"error","error":{"type":"api_error","message":"${message}"}}`,
+				new Headers({ "x-should-retry": "false" }),
+			),
+			{ api: "anthropic-messages", provider: "anthropic", model: "claude-sonnet-4-5" },
+		);
+}
+
 /** A `cyber` classifier refusal declining with `explanation`. */
 function cyberRefusal(explanation = "Declined.", fields: Partial<MockResponse> = {}): MockResponse {
 	return {
@@ -370,6 +383,14 @@ function frozenClock(): (ms: number) => void {
 	return ms => {
 		now += ms;
 	};
+}
+
+/**
+ * The session's tool registry for `tools` handed to the scripted agent: a model switch re-resolves the
+ * active tools against the registry, so tools living only on the agent would drop off at the first hop.
+ */
+function registryOf(tools: AgentTool<any, any>[]): Map<string, AgentTool> {
+	return new Map(tools.map(tool => [tool.name, tool as AgentTool]));
 }
 
 /** A tool named `name` that moves the clock `advance` controls by its `ms` argument; `moves` records each call. */
@@ -431,6 +452,7 @@ async function primedFallback(
 		chains: [fallback],
 		settings: { ...COOLDOWN_REVERT, "retry.maxRetries": 1, ...setup.settings },
 		agent: { state: { tools: setup.tools ?? [] } },
+		session: { toolRegistry: registryOf(setup.tools ?? []) },
 		respond: (model, { attempt }) => {
 			if (sel(model) === SONNET) return attempt === 0 ? RATE_LIMITED : { content: ["answer"] };
 			return attempt === 1 ? reply(run, model, advance) : { content: ["answer"] };
@@ -919,7 +941,7 @@ describe("AgentSession retry fallback", () => {
 		});
 
 		// Baseline: the non-variant primary resolves to the default hashline mode.
-		await session.refreshBaseSystemPrompt();
+		await session.proposeHeadRefresh();
 		expect(session.agent.state.systemPrompt).toEqual(["edit:hashline"]);
 
 		await session.prompt("Force a fallback onto the pinned-variant model");
@@ -931,9 +953,9 @@ describe("AgentSession retry fallback", () => {
 		expect(session.agent.state.systemPrompt).toEqual(["edit:replace"]);
 	});
 
-	// Re-rendering the prompt on a fallback hop changes the Model line and every byte after it, so
-	// Anthropic rewrites the whole cached conversation once per hop and again on the restore.
-	it("keeps the rendered system prompt across a retry-fallback hop that leaves the edit mode alone", async () => {
+	// Each model keeps its own head: the fallback's cache is separate from the primary's, so its first
+	// request renders the fallback's policy once, and staying on it never re-renders.
+	it("renders the fallback's own head once on a retry-fallback hop that leaves the edit mode alone", async () => {
 		const primaryModel = getBundledModel("anthropic", "claude-sonnet-4-5");
 		const fallbackModel = getBundledModel("openai", "gpt-4o-mini");
 		if (!primaryModel || !fallbackModel) {
@@ -976,26 +998,26 @@ describe("AgentSession retry fallback", () => {
 				return { systemPrompt: [`model:${active?.provider}/${active?.id}`] };
 			},
 		});
-		await session.refreshBaseSystemPrompt();
+		await session.proposeHeadRefresh();
 		rebuilds = 0;
 
 		await session.prompt("Force a fallback that keeps the edit mode");
 		await session.waitForIdle();
 
 		expect(session.model?.id).toBe(fallbackModel.id);
-		expect(rebuilds).toBe(0);
+		expect(rebuilds).toBe(1);
 		const primaryPrompt = [`model:${primaryModel.provider}/${primaryModel.id}`];
-		expect(sentPrompts).toEqual([primaryPrompt, primaryPrompt]);
+		const fallbackPrompt = [`model:${fallbackModel.provider}/${fallbackModel.id}`];
+		expect(sentPrompts).toEqual([primaryPrompt, fallbackPrompt]);
 
-		// A deliberate switch after the hop compares against the model the prompt describes, so it
-		// still renders the fallback's policy.
+		// A deliberate switch onto the model the head was already folded for keeps that head.
 		await session.setModel(fallbackModel);
 		expect(rebuilds).toBe(1);
 		expect(session.agent.state.systemPrompt).toEqual([`model:${fallbackModel.provider}/${fallbackModel.id}`]);
 	});
 
-	// The hop kept the primary's prompt, but a rebuild while on the fallback (memory recall, a tool
-	// change) renders the fallback's policy; the restored primary must not keep it.
+	// A rebuild while on the fallback (memory recall, a tool change) renders the fallback's policy;
+	// the restored primary must not keep it.
 	it("re-renders the primary's prompt on restore when a rebuild on the fallback rendered the fallback's", async () => {
 		const primaryModel = getBundledModel("anthropic", "claude-sonnet-4-5");
 		const fallbackModel = getBundledModel("openai", "gpt-4o-mini");
@@ -1037,14 +1059,14 @@ describe("AgentSession retry fallback", () => {
 				return { systemPrompt: [`model:${active?.provider}/${active?.id}`] };
 			},
 		});
-		await session.refreshBaseSystemPrompt();
+		await session.proposeHeadRefresh();
 		let now = Date.now();
 		vi.spyOn(Date, "now").mockImplementation(() => now);
 
 		await session.prompt("Fail over to the fallback");
 		await session.waitForIdle();
 		expect(session.model?.id).toBe(fallbackModel.id);
-		await session.refreshBaseSystemPrompt();
+		await session.proposeHeadRefresh();
 		expect(session.agent.state.systemPrompt).toEqual([`model:${fallbackModel.provider}/${fallbackModel.id}`]);
 
 		primaryDown = false;
@@ -2531,6 +2553,7 @@ describe("AgentSession retry fallback", () => {
 			sessionManager: SessionManager.inMemory(),
 			settings,
 			modelRegistry,
+			toolRegistry: registryOf([tool]),
 		});
 
 		await session.prompt("Use the tool");
@@ -4639,6 +4662,12 @@ describe("AgentSession retry fallback", () => {
 		primaryAttempts: number;
 	}>([
 		{
+			// The gateway already ruled out a replay; its verdict spends the same-model budget at once.
+			name: "a 503 its gateway marked x-should-retry: false",
+			failure: finalizeVetoed503("upstream unavailable"),
+			primaryAttempts: 1,
+		},
+		{
 			// The org-wide input-tokens-per-minute cap, as Anthropic (and a LiteLLM
 			// gateway in front of it) reports it: transient, so the same model is
 			// retryable, but the model itself is the one being throttled. With
@@ -5525,7 +5554,7 @@ describe("AgentSession retry fallback", () => {
 				model,
 				chains: [],
 				settings: { "retry.maxRetries": 3 },
-				session: { thinkingLevel: Effort.Medium },
+				session: { thinkingLevel: Effort.Medium, toolRegistry: registryOf([tool]) },
 				agent: { state: { tools: [tool], thinkingLevel: Effort.Medium } },
 				respond: (_, { attempt }) => {
 					if (attempt === 1 || attempt === 2) return reasoningRefusal(undefined);
@@ -7853,6 +7882,7 @@ describe("AgentSession retry fallback", () => {
 			chains: [MINI],
 			settings: { ...COOLDOWN_REVERT, "retry.maxRetries": 1 },
 			agent: { state: { tools: [tool] } },
+			session: { toolRegistry: registryOf([tool]) },
 			// The primary cools for 200ms: the first wait ends inside the cooldown, the second past it.
 			respond: { [SONNET]: [failure], [MINI]: [{ content: [waitCall(100)] }, { content: [waitCall(140)] }] },
 		});
@@ -7875,6 +7905,7 @@ describe("AgentSession retry fallback", () => {
 			chains: [GPT4O],
 			settings: { ...COMPACTING, ...COOLDOWN_REVERT },
 			agent: { state: { tools: [tool] } },
+			session: { toolRegistry: registryOf([tool]) },
 			respond: { [MINI]: [RATE_LIMITED], [GPT4O]: [{ content: [BIG_TEXT, waitCall(240)] }] },
 		});
 
@@ -10101,6 +10132,26 @@ describe("AgentSession retry fallback", () => {
 			isFallback: true,
 			contextWindow: fallbackModel.contextWindow,
 		});
+	});
+
+	it("carries an explicit pick beside the served attribution until the pick answers", async () => {
+		const { session } = h.fallback({ chains: [MINI] });
+
+		await turn(session, "Do the work on the primary");
+		expect(session.servingModel).toEqual(servedBy(SONNET, false));
+
+		// The user picks another model: the hub names it at once, still crediting the primary's work.
+		await session.setModelTemporary(bundled(MINI));
+		expect(session.servingModel).toMatchObject({
+			selector: SONNET,
+			isFallback: false,
+			picked: { modelIdentity: MINI },
+		});
+		expect(session.servingModel).toBe(session.servingModel);
+
+		await turn(session, "Answer on the pick");
+		expect(session.servingModel?.picked).toBeUndefined();
+		expect(session.servingModel).toMatchObject({ modelIdentity: MINI, isFallback: false });
 	});
 
 	it("reports the fallback selector once the target serves a turn and carries it across a fork", async () => {

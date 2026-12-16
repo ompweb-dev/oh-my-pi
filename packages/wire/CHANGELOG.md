@@ -5,6 +5,14 @@
 ### Added
 
 - Developer messages accept an optional `passiveToolContext` marker so hosts can recognize passive context emitted after a tool batch ([#13269](https://github.com/can1357/oh-my-pi/pull/13269) by [@andrebrait](https://github.com/andrebrait)).
+## [19.7.0] - 2026-12-15
+
+### Added
+
+- Added TSP `live-audio` support so terminal viewers can host a program’s live voice audio. The feature adds `audio-endpoints`, `live-levels`, and `live-ended` events and `live-offer`, `live-answer`, `live-mute`, and `live-close` queries.
+- TSP `change` events now accept a string `value` when a pasted-text chip (`omp.composer.chip` with `kind: "paste"`) is edited.
+- TSP `diff` props now accept `stream` to indicate that a diff is still arriving. In automatic layout mode, Tern keeps the diff in a unified view until it is complete.
+- TSP `tool` props now accept `expired` for calls that time out without producing output. Tern displays a strikethrough on the tool icon for these calls.
 
 ## [19.4.10] - 2026-12-09
 

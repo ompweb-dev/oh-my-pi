@@ -756,13 +756,13 @@ export class LiveBridge {
 			await this.#retire(controller);
 			throw toError(cause);
 		}
-		if (options.sdpOffer === undefined) return { voice };
+		if (options.sdpOffer === undefined) return { voice: voice ?? "default" };
 		const sdpAnswer = controller.sdpAnswer;
 		if (sdpAnswer === undefined) {
 			await this.#retire(controller);
 			throw new Error("The live session stopped before its SDP answer was available");
 		}
-		return { voice, sdpAnswer };
+		return { voice: voice ?? "default", sdpAnswer };
 	}
 
 	async stop(): Promise<void> {

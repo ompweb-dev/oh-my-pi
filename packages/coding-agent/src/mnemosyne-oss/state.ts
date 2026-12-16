@@ -350,7 +350,7 @@ export class MnemosyneOssSessionState {
 		if (!lastUser) return;
 		const preparation = await this.beforeAgentStartPrompt(lastUser.content);
 		if (!preparation?.commit() || !preparation.context) return;
-		await this.session.refreshBaseSystemPrompt();
+		await this.session.proposeHeadRefresh();
 	}
 
 	async maybeRetainOnAgentEnd(_messages: AgentMessage[]): Promise<void> {
