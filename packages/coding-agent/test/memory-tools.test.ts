@@ -32,6 +32,7 @@ import { currentEmbeddingModel } from "@oh-my-pi/pi-mnemopi/core/embeddings";
 import { withMnemopiRuntimeOptions } from "@oh-my-pi/pi-mnemopi/core/runtime-options";
 import { currentLoopPhase, isEnoent, logger, TempDir } from "@oh-my-pi/pi-utils";
 import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils/dirs";
+import { rejectionOf } from "./helpers/rejection";
 
 // Mnemopi is lazy-loaded at runtime; preload it for synchronous state construction.
 await Promise.all([loadMnemopi(), loadMnemopiCore()]);
@@ -552,9 +553,10 @@ describe("Mnemopi retain and learn", () => {
 		const state = registerMnemopiState(makeMnemopiConfig({ scoping: "per-project", bank: "project-alpha" }));
 		const session = mnemopiSession({ "autolearn.enabled": true });
 
-		await expect(
+		const retainError = await rejectionOf(
 			retain(session, [{ content: "must remain unstored" }, { content: "global item", scope: "global" }]),
-		).rejects.toThrow(/requires global or per-project-tagged scoping/i);
+		);
+		expect((retainError as Error).message).toMatch(/requires global or per-project-tagged scoping/i);
 		const error = await LearnTool.createIf(session)!
 			.execute("learn", GLOBAL_LESSON)
 			.catch((caught: unknown) => caught);
@@ -881,12 +883,16 @@ describe("Mnemopi backend lifecycle", () => {
 				// worker; the bank itself stays open until the held consolidation lets the close run.
 				await Promise.all(warm.mock.results.map(result => result.value));
 				expect(warm.mock.calls[0]?.[1]?.aborted).toBe(true);
-				await expect(memory.getStats()).resolves.toMatchObject({ mode: "beam" });
+				// Plain `await`, never `expect(promise).resolves`: Bun spins the event loop in
+				// place for those, and a store-worker reply arriving during the spin wedges
+				// worker delivery for the rest of the process (see test/helpers/rejection.ts).
+				expect(await memory.getStats()).toMatchObject({ mode: "beam" });
 			} finally {
 				consolidated.resolve();
 				await disposing;
 			}
-			await expect(memory.getStats()).rejects.toThrow("Mnemopi bank is closed.");
+			const closedError = await rejectionOf(memory.getStats());
+			expect((closedError as Error).message).toBe("Mnemopi bank is closed.");
 			registeredMnemopiState = undefined;
 		});
 
@@ -1234,13 +1240,13 @@ describe("Mnemopi backend lifecycle", () => {
 			score: expect.any(Number),
 		});
 
-		await expect(mnemopiBackend.search!(ctx, "anything", { signal: AbortSignal.abort() })).resolves.toMatchObject({
+		expect(await mnemopiBackend.search!(ctx, "anything", { signal: AbortSignal.abort() })).toMatchObject({
 			backend: "mnemopi",
 			count: 0,
 			message: "Search aborted.",
 		});
 		vi.spyOn(state, "rememberScoped").mockRejectedValue(new Error("database or disk is full"));
-		await expect(mnemopiBackend.save!(ctx, { content: "memory that fails" })).resolves.toMatchObject({
+		expect(await mnemopiBackend.save!(ctx, { content: "memory that fails" })).toMatchObject({
 			backend: "mnemopi",
 			stored: 0,
 			message: "Mnemopi did not store the memory: database or disk is full",
@@ -1276,7 +1282,8 @@ describe("Mnemopi recall, reflect, and edit", () => {
 
 		expect(await recallText(mnemopiSession(), "nonexistent query")).toBe(NO_MEMORIES);
 		vi.spyOn(shared.memory, "recallEnhanced").mockRejectedValue(failure);
-		await expect(recallText(mnemopiSession(), "existing memory")).rejects.toThrow(
+		const recallError = await rejectionOf(recallText(mnemopiSession(), "existing memory"));
+		expect((recallError as Error).message).toMatch(
 			/^Mnemopi recall failed for all scoped targets \(project-alpha: mmrRerankIndices/,
 		);
 	});
@@ -1288,8 +1295,8 @@ describe("Mnemopi recall, reflect, and edit", () => {
 		const failure = new TypeError("mmrRerankIndices is not a function");
 		vi.spyOn(state.getScopedRecallTargets()[0].memory, "recallEnhanced").mockRejectedValue(failure);
 
-		await expect(recallText(mnemopiSession(), "existing memory")).rejects.toThrow(failure);
-		await expect(state.maybeRecallOnAgentStart()).resolves.toBeUndefined();
+		expect(await rejectionOf(recallText(mnemopiSession(), "existing memory"))).toBe(failure);
+		expect(await state.maybeRecallOnAgentStart()).toBeUndefined();
 		expect(state.hasRecalledForFirstTurn).toBe(false);
 	});
 

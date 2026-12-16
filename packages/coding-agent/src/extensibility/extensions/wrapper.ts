@@ -436,6 +436,8 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		// Compare against `acpApprovedArgs` before `resolveApproval` runs: `EditTool.#inspect`
 		// caches a non-wire `Symbol(edit.inspection)` property on `resolvedArgs`, which
 		// makes `Bun.deepEquals` return `false` even when no extension rewrote the input.
+		// `privateParams` is the deobfuscated copy local policy checks and the tool
+		// executes with; `effectiveParams` stays masked for hooks, prompts and events.
 		const privateParams =
 			effectiveParams === params && !emitsLocalToolCall ? originalPrivateParams : prepare(effectiveParams);
 		const displayedArgs = approvalArgs(effectiveParams, context);
@@ -645,7 +647,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 			result = await this.runner.runScoped(() =>
 				withFileMutationSession(this.runner.sessionId, () =>
 					this.runner.runWithExtensionIdentity(this.#extensionOwner, () =>
-						this.tool.execute(toolCallId, effectiveParams, signal, onUpdate, context),
+						this.tool.execute(toolCallId, privateParams, signal, onUpdate, context),
 					),
 				),
 			);
