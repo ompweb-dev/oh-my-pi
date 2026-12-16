@@ -240,8 +240,9 @@ describe("advisor tool-call loop guard", () => {
 					let result = bytes;
 					readStarted.resolve();
 					const call = (context as (AgentToolContext & { toolCall?: ToolCallContext }) | undefined)?.toolCall;
-					if (call?.earlierEffectsSettled) {
-						await call.earlierEffectsSettled;
+					const settled = call?.earlierSettled?.(() => true);
+					if (settled) {
+						await settled;
 						result = bytes;
 					}
 					return { content: [{ type: "text", text: result }] };

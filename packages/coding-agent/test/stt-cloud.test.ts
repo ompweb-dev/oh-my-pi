@@ -169,8 +169,8 @@ describe("STTController cloud transcription", () => {
 			},
 			{ settings, registry },
 		);
-		const editor = makeEditor();
-		const options = makeOptions();
+		const editor = dictationEditor();
+		const options = dictationOptions();
 
 		await controller.toggle(editor, options);
 		onAudio?.(null, new Float32Array([0, 0.5]));

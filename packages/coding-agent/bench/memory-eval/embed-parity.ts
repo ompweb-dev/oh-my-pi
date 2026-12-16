@@ -45,7 +45,10 @@ async function main(file: string | undefined): Promise<void> {
 		embed(py.texts),
 	);
 	if (!vectors || vectors.length !== py.texts.length) throw new Error("mnemopi returned no usable embeddings");
-	const cosines = vectors.map((vector, i) => parityCosine(vector, py.vectors[i]));
+	const cosines = vectors.map((vector, i) => {
+		if (!vector) throw new Error(`parity failed: text ${i} embedded to null`);
+		return parityCosine(vector, py.vectors[i]);
+	});
 	const meanCosine = mean(cosines);
 	console.log(
 		`${cosines.length} texts: min cosine ${Math.min(...cosines).toFixed(6)}, mean cosine ${meanCosine.toFixed(6)}`,

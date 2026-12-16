@@ -55,6 +55,7 @@ import { manyToolName } from "../fixtures/many-tools-mcp";
 import { removeSyncWithRetries, removeWithRetries } from "@oh-my-pi/pi-utils";
 
 import { cfgTierAnthropic, cfgTierGoogle, cfgTierOpenai } from "@oh-my-pi/pi-coding-agent/session/settings";
+import { effortCeilingFor } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 
 function createMockSession(
 	onPrompt: (params: { emit: (event: AgentSessionEvent) => void }) => void | Promise<void>,
@@ -474,7 +475,7 @@ describe("runSubprocess parent-discovery pass-through (issue #2190)", () => {
 		expect(spy.mock.calls[0]?.[0]?.thinkingLevel).toBe(ThinkingLevel.Low);
 		// The per-model ceiling rides into the session so retry-fallback recovery
 		// can re-clamp to each model's entry after model swaps.
-		expect(spy.mock.calls[0]?.[0]?.thinkingLevelCeiling?.(model)).toBe(Effort.Low);
+		expect(effortCeilingFor(spy.mock.calls[0]?.[0]?.thinkingLevelCeiling, model)).toBe(Effort.Low);
 	});
 
 	it("rejects a spawn when task.maxEffort is below the model floor", async () => {
@@ -595,7 +596,7 @@ describe("runSubprocess parent-discovery pass-through (issue #2190)", () => {
 			});
 			const forwarded = await spawnThinkingLevel({ actualEffort: Effort.XHigh }, settings);
 			expect(forwarded?.thinkingLevel).toBe(ThinkingLevel.Medium);
-			expect(forwarded?.thinkingLevelCeiling?.(sol)).toBe(Effort.Medium);
+			expect(effortCeilingFor(forwarded?.thinkingLevelCeiling, sol)).toBe(Effort.Medium);
 		});
 
 		it("wins over the agent definition's concrete thinking-level", async () => {
@@ -644,7 +645,7 @@ describe("runSubprocess parent-discovery pass-through (issue #2190)", () => {
 			expect(forwarded?.model).toBeUndefined();
 			expect(forwarded?.thinkingLevel).toBe(ThinkingLevel.High);
 			const deferred = { ...sol, provider: "extension", id: "deferred-model" } as Model;
-			expect(forwarded?.thinkingLevelCeiling?.(deferred)).toBe(Effort.High);
+			expect(effortCeilingFor(forwarded?.thinkingLevelCeiling, deferred)).toBe(Effort.High);
 		});
 	});
 

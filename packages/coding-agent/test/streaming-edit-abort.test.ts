@@ -15,6 +15,7 @@ function createGuard(settings = Settings.isolated({ "edit.streamingAbort": true 
 		agent: { abort: (reason?: unknown) => aborts.push(reason) } as unknown as Agent,
 		settings,
 		sessionManager: { getCwd: () => cwd } as SessionManager,
+		model: () => undefined,
 		isDisposed: () => false,
 		promptGeneration: () => 0,
 		promptSequence: () => 0,

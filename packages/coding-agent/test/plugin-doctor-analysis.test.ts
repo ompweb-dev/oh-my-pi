@@ -20,9 +20,9 @@ import { PluginManager } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/m
 import { MarketplaceManager } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/marketplace";
 import { cfgUserResourceExclusions } from "@oh-my-pi/pi-coding-agent/extensibility/resource-settings";
 import { snapshotResource } from "@oh-my-pi/pi-coding-agent/extensibility/resource-snapshot";
+import { initTheme } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
 import * as piUtils from "@oh-my-pi/pi-utils";
 import { removeWithRetries } from "@oh-my-pi/pi-utils";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
 const BASE = getBundledModel("anthropic", "claude-sonnet-4-6");

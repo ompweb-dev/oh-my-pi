@@ -77,25 +77,12 @@ describe("vibe worker spawn options", () => {
 		const captured = Promise.withResolvers<ExecutorOptions>();
 		vi.spyOn(executorModule, "runSubprocess").mockImplementation(async options => {
 			captured.resolve(options);
-			return {
-				index: 0,
-				id: options.id,
-				agent: options.agent.name,
-				agentSource: "bundled",
-				task: options.task,
-				exitCode: 0,
-				output: "done",
-				stderr: "",
-				truncated: false,
-				durationMs: 1,
-				tokens: 0,
-				requests: 0,
-			} as SingleResult;
+			return finishedVibeRun(options);
 		});
 
-		const session = makeParentSession(
-			Settings.isolated({ modelRoles: { default: "anthropic/opus", task: "anthropic/sonnet" } }),
-		);
+		const session = vibeParent(new AsyncJobManager({ onJobComplete: () => {} }), {
+			settings: Settings.isolated({ modelRoles: { default: "anthropic/opus", task: "anthropic/sonnet" } }),
+		});
 		session.skills = parentSkills;
 		const registry = VibeSessionRegistry.global();
 		await registry.spawn(session, { cli: "good", prompt: "work" });

@@ -254,7 +254,9 @@ describe("AgentSession.restoreInterruptedTurn (omp --restore)", () => {
 			[probeTool(v => executed.push(v))],
 			[reply("waiting on Cut")],
 		);
-		await expect(session.restoreInterruptedTurn({ call_1: ["Cut"], call_old: ["Stale"] })).resolves.toBe(true);
+		await expect(
+			session.restoreInterruptedTurn({ continuing: { call_1: ["Cut"], call_old: ["Stale"] } }),
+		).resolves.toBe(true);
 		await session.waitForIdle();
 		expect(executed).toEqual([]);
 		expect(mock.calls.length).toBe(1);

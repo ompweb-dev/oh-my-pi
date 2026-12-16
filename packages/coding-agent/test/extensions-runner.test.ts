@@ -35,7 +35,9 @@ import {
 	testSetExtensionHandlerTimeoutMs,
 	testSetSessionShutdownHandlerTimeoutMs,
 } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import type { MemoryRuntimeContext } from "@oh-my-pi/pi-coding-agent/memory-backend";
 import type {
+	CustomToolResultEvent,
 	Extension,
 	ExtensionActions,
 	ExtensionContextActions,
@@ -53,6 +55,12 @@ import type {
 } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { captureExtensionRequestIdentity } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/request-identity";
 import { ExtensionToolWrapper, wrapRegisteredTool } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
+import {
+	deobfuscateToolArguments,
+	obfuscateToolArguments,
+	obfuscateToolResult,
+	SecretObfuscator,
+} from "@oh-my-pi/pi-coding-agent/secrets";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { convertToLlm, wrapSteeringForModel } from "@oh-my-pi/pi-coding-agent/session/messages";
@@ -76,6 +84,18 @@ interface RunnerOptions {
 	sessionManager?: SessionManager;
 	memory?: () => MemoryRuntimeContext | undefined;
 }
+
+/** A `tool_result` event for a custom tool, defaulting to the base result the chaining tests patch. */
+const resultEvent = (overrides: Partial<CustomToolResultEvent> = {}): ToolResultEvent => ({
+	type: "tool_result",
+	toolName: "my_tool",
+	toolCallId: "call-1",
+	input: {},
+	content: [{ type: "text", text: "base" }],
+	details: { initial: true },
+	isError: false,
+	...overrides,
+});
 
 const collectErrors = (runner: ExtensionRunner): ExtensionError[] => {
 	const errors: ExtensionError[] = [];

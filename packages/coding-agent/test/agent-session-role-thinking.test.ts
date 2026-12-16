@@ -366,7 +366,7 @@ describe("AgentSession role model thinking behavior", () => {
 	});
 
 	it("drops a classification that resolves after a model switch, keeping the new model's ceiling", async () => {
-		const base = getAnthropicModelOrThrow("claude-sonnet-4-5");
+		const base = anthropic("claude-sonnet-4-5");
 		const outgoing = {
 			...base,
 			id: "mock-medium-high",
@@ -410,21 +410,28 @@ describe("AgentSession role model thinking behavior", () => {
 	});
 
 	it("classifies a user-invoked /skill turn under auto (resolves concrete effort)", async () => {
-		const model = getAnthropicModelOrThrow("claude-sonnet-4-5");
-		await createSession({
-			initialModelId: model.id,
-			initialThinkingLevel: Effort.High,
-			modelRoles: { default: `${model.provider}/${model.id}` },
-		});
-		const promptSpy = vi.spyOn(session.agent, "prompt").mockResolvedValue(undefined);
+		const model = anthropic("claude-sonnet-4-5");
+		const { promptSpy } = autoSession(model);
 		const classifierSpy = vi.spyOn(autoThinkingClassifier, "classifyDifficulty").mockResolvedValue(Effort.Medium);
 
-		// The picked model keeps the level auto starts it on, as when classification fails.
-		const fallback = resolveProvisionalAutoLevel(picked);
-		expect(session.model?.id).toBe(picked.id);
+		// Before the turn, the picked model keeps the level auto starts it on, as when classification fails.
+		const fallback = resolveProvisionalAutoLevel(model);
+		expect(session.model?.id).toBe(model.id);
 		expect(session.configuredThinkingLevel()).toBe(AUTO_THINKING);
 		expect(session.thinkingLevel).toBe(fallback);
 		expect(session.agent.state.thinkingLevel).toBe(fallback);
+
+		await session.promptCustomMessage({
+			customType: SKILL_PROMPT_MESSAGE_TYPE,
+			content: "Expanded SKILL.md body: implement the focused parser fix",
+			display: true,
+			details: { name: "implement", path: "/skills/implement/SKILL.md" },
+			attribution: "user",
+		});
+
+		expect(classifierSpy).toHaveBeenCalledTimes(1);
+		expect(promptSpy).toHaveBeenCalledTimes(1);
+		expectAuto(Effort.Medium, Effort.Medium);
 	});
 
 	it.each([

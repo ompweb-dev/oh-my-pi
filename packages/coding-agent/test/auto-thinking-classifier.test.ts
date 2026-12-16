@@ -43,6 +43,11 @@ function ladder(efforts: Effort[], defaultLevel?: Effort): Model {
 	});
 }
 
+/** A mock model named `id` whose thinking ladder is `efforts`, for spreading into `buildModel` overrides. */
+function buildLadderModel(id: string, efforts: Effort[]): Model {
+	return { ...ladder(efforts), id, name: id };
+}
+
 /** Devin models report reasoning but expose no `thinking.efforts` (issue #3356). */
 const devinModel = {
 	id: "glm-5-2",

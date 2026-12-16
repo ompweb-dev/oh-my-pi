@@ -41,6 +41,21 @@ function dialogHarness() {
 	};
 }
 
+/** The emitted extension UI request frame, which must carry the id a response answers. */
+function requireRequest(frame: object | undefined): Frame & { id: string } {
+	if (!frame || !("id" in frame) || typeof frame.id !== "string") {
+		throw new Error("Expected the RPC dialog request to carry an id");
+	}
+	return frame as Frame & { id: string };
+}
+
+/** Answers the pending request `id` with `payload`, as the RPC host's `extension_ui_response` would. */
+function respond(pendingRequests: Map<string, PendingExtensionRequest>, id: string, payload: object): void {
+	const pending = pendingRequests.get(id);
+	if (!pending) throw new Error(`No pending extension UI request with id ${id}`);
+	pending.resolve({ type: "extension_ui_response", id, ...payload } as RpcExtensionUIResponse);
+}
+
 const CLI = path.join(import.meta.dir, "..", "src", "cli.ts");
 const SRC = path.resolve(import.meta.dir, "../src");
 

@@ -6,6 +6,8 @@ import { resolveBuiltinToolPlan, type ToolSession } from "@oh-my-pi/pi-coding-ag
 import { AUTO_THINKING } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { logger } from "@oh-my-pi/pi-utils";
 
+const parse = (fields: Record<string, unknown>) => parseAgentFields({ name: "agent", description: "desc", ...fields });
+
 describe("parseAgentFields", () => {
 	test.each(["main", " Main ", "sub", " Sub "])("rejects the reserved agent name %p", name => {
 		expect(parseAgentFields({ name, description: "desc" })).toBeNull();

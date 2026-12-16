@@ -35,6 +35,7 @@ import {
 	type AnthropicFallbackCreditHandle,
 	type Api,
 	type AssistantMessage,
+	type Context,
 	Effort,
 	type FetchImpl,
 	type Message,
@@ -223,6 +224,20 @@ function advisorRun(h: RetryFallbackHarness, setup: AdvisorSetup) {
 	});
 	run.session.setAdvisorEnabled(true);
 	return { ...run, advisor };
+}
+
+/** Advisor role selector: sonnet at high effort (the advisor primary {@link readLoopAdvisorRun} falls back from). */
+const ADVISOR_HIGH = `${SONNET}:high`;
+
+/** The `servingModel` attribution for a turn served by `selector`. */
+function servedBy(selector: string, isFallback: boolean): ServingModel {
+	return {
+		selector,
+		modelIdentity: selector,
+		thinkingLevel: undefined,
+		isFallback,
+		contextWindow: bundled(selector).contextWindow,
+	};
 }
 
 /** A quota failure whose reset hint cools the advisor's primary for about a second. */

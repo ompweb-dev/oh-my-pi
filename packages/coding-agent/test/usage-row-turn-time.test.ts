@@ -17,6 +17,7 @@ import type { SessionContext } from "@oh-my-pi/pi-coding-agent/session/session-c
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { usageMetrics } from "../src/ui/overlays/panels/usage-row";
+import { initTheme } from "../src/ui/theme/service";
 import { createAssistantMessage, createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 import { createInteractiveModeContext, renderTranscript } from "./helpers/interactive-mode-context";
 
@@ -96,71 +97,61 @@ describe("usage row turn elapsed", () => {
 	});
 });
 
-describe("transcript replay turn elapsed", () => {
-	/** Replay `messages` with token usage shown and the turn time on or off; returns the transcript text. */
-	function replay(messages: AgentMessage[], turnTime = true): string {
-		const ctx = createInteractiveModeContext({
-			settings: Settings.isolated({
-				"display.usage.items": USAGE_ITEMS.filter(item => turnTime || item !== "request.delta"),
-			}),
-		});
-	}
+/** Replay `messages` with token usage shown and the turn time on or off; returns the transcript text. */
+function replay(messages: AgentMessage[], turnTime = true): string {
+	const ctx = createInteractiveModeContext({
+		settings: Settings.isolated({
+			"display.usage.items": USAGE_ITEMS.filter(item => turnTime || item !== "request.delta"),
+		}),
+	});
+	const helpers = new UiHelpers(ctx);
+	ctx.addMessageToChat = (message, options) => helpers.addMessageToChat(message, options);
+	helpers.renderSessionContext({ messages } as SessionContext);
+	return transcriptText(ctx);
+}
 
-	it("shows the prompt→yield delta when display.showTurnTime is on", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
-		transcript.rebuild(toEntries([userMessage(), assistantMessage()]));
-		const rendered = renderedText(transcript.container);
+describe("transcript replay turn elapsed", () => {
+	beforeAll(() => {
+		initTheme();
+	});
+
+	it("shows the prompt→yield delta when the request.delta usage item is on", () => {
+		const rendered = replay([userMessage(), assistantMessage()]);
 		expect(rendered).toContain(TURN_ELAPSED_LABEL);
 		expect(rendered).toContain(USAGE_LABEL);
 	});
 
-	it("hides the delta when display.showTurnTime is off", () => {
-		cfgDisplayShowTurnTime.set(settings, false);
-		const transcript = builder();
-		transcript.rebuild(toEntries([userMessage(), assistantMessage()]));
-		expect(renderedText(transcript.container)).not.toContain(TURN_ELAPSED_LABEL);
+	it("hides the delta when the request.delta usage item is off", () => {
+		expect(replay([userMessage(), assistantMessage()], false)).not.toContain(TURN_ELAPSED_LABEL);
 	});
 
 	it("shows no delta when the turn start is unknown (no user message)", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
-		transcript.rebuild(toEntries([assistantMessage()]));
-		expect(renderedText(transcript.container)).not.toContain(TURN_ELAPSED_LABEL);
+		expect(replay([assistantMessage()])).not.toContain(TURN_ELAPSED_LABEL);
 	});
+
 	it("measures the span from the local completion time when the provider omits duration", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
 		// gitlab-duo-style: `timestamp` stamped at request start, no provider
 		// `duration` — the session's `completedAt` stamp still yields the full span.
-		transcript.rebuild(toEntries([userMessage(), assistantMessage({ duration: undefined })]));
-		expect(renderedText(transcript.container)).toContain("Δ 1m");
+		expect(replay([userMessage(), assistantMessage({ duration: undefined })])).toContain("Δ 1m");
 	});
 
 	it("shows no delta for a legacy message without the local completion stamp", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
-		transcript.rebuild(toEntries([userMessage(), assistantMessage({ completedAt: undefined })]));
-		expect(renderedText(transcript.container)).not.toContain("Δ");
+		expect(replay([userMessage(), assistantMessage({ completedAt: undefined })])).not.toContain("Δ");
 	});
+
 	it("clears the prompt anchor at a developer-initiated synthetic run during replay", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
 		const developer = {
 			role: "developer",
 			content: "auto-continue",
 			synthetic: true,
 			timestamp: RESPONSE_CREATED_AT + 5_000,
 		} as unknown as AgentMessage;
-		transcript.rebuild(toEntries([userMessage(), assistantMessage(), developer, assistantMessage()]));
 		// Only the user turn's row carries the delta; the auto-continuation run
 		// (developer message, no user prompt) must not inherit the user anchor.
-		const occurrences = renderedText(transcript.container).match(/Δ 1m/g)?.length ?? 0;
-		expect(occurrences).toBe(1);
+		expect(elapsedRows(replay([userMessage(), assistantMessage(), developer, assistantMessage()]))).toHaveLength(1);
 	});
+
 	it("keeps the prompt anchor across a persisted same-turn continuation reminder", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
 		// The todo/plan continuation reminders are persisted developer messages
 		// WITHOUT the synthetic marker (auto-continue carries it): the continued
 		// assistant row must keep measuring from the initiating user prompt.
@@ -169,13 +160,10 @@ describe("transcript replay turn elapsed", () => {
 			content: "todo reminder",
 			timestamp: RESPONSE_CREATED_AT + 5_000,
 		} as unknown as AgentMessage;
-		transcript.rebuild(toEntries([userMessage(), assistantMessage(), reminder, assistantMessage()]));
-		const occurrences = renderedText(transcript.container).match(/Δ 1m/g)?.length ?? 0;
-		expect(occurrences).toBe(2);
+		expect(elapsedRows(replay([userMessage(), assistantMessage(), reminder, assistantMessage()]))).toHaveLength(2);
 	});
+
 	it("anchors a user-initiated continue shortcut to its own submission time", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
 		// `.`/`c` continue: a synthetic developer prompt the OPERATOR issued — the
 		// message's timestamp is the prompt time, not a continuation to clear.
 		const continuePrompt = {
@@ -186,13 +174,10 @@ describe("transcript replay turn elapsed", () => {
 			userInitiated: true,
 			timestamp: PROMPT_AT,
 		} as unknown as AgentMessage;
-		transcript.rebuild(toEntries([continuePrompt, assistantMessage()]));
-		expect(renderedText(transcript.container)).toContain("Δ 1m");
+		expect(replay([continuePrompt, assistantMessage()])).toContain("Δ 1m");
 	});
 
 	it("seeds the prompt→yield delta from a user-invoked skill custom message", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
 		const skill = {
 			role: "custom",
 			customType: "skill-prompt",
@@ -201,12 +186,10 @@ describe("transcript replay turn elapsed", () => {
 			display: false,
 			timestamp: PROMPT_AT,
 		} as unknown as AgentMessage;
-		transcript.rebuild(toEntries([skill, assistantMessage()]));
-		expect(renderedText(transcript.container)).toContain(TURN_ELAPSED_LABEL);
+		expect(replay([skill, assistantMessage()])).toContain(TURN_ELAPSED_LABEL);
 	});
+
 	it("seeds the prompt→yield delta from a writable-collab peer prompt", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
 		const collabPrompt = {
 			role: "custom",
 			customType: "collab-prompt",
@@ -215,12 +198,10 @@ describe("transcript replay turn elapsed", () => {
 			display: true,
 			timestamp: PROMPT_AT,
 		} as unknown as AgentMessage;
-		transcript.rebuild(toEntries([collabPrompt, assistantMessage()]));
-		expect(renderedText(transcript.container)).toContain(TURN_ELAPSED_LABEL);
+		expect(replay([collabPrompt, assistantMessage()])).toContain(TURN_ELAPSED_LABEL);
 	});
+
 	it("ignores an agent-attributed user message as a turn start", () => {
-		cfgDisplayShowTurnTime.set(settings, true);
-		const transcript = builder();
 		// The advisor's tool-loop guard injects a mid-run `user` corrective with
 		// `attribution: "agent"`; it must not reset the anchor to the redirect.
 		const redirect = {
@@ -230,51 +211,16 @@ describe("transcript replay turn elapsed", () => {
 			attribution: "agent",
 			timestamp: RESPONSE_CREATED_AT + 5_000,
 		} as unknown as AgentMessage;
-		transcript.rebuild(toEntries([userMessage(), assistantMessage(), redirect, assistantMessage()]));
 		// The real user prompt anchors both turns; the redirect adds no reset, so
 		// the second assistant row still measures from the initiating prompt.
-		const occurrences = renderedText(transcript.container).match(/Δ 1m/g)?.length ?? 0;
-		expect(occurrences).toBe(2);
+		expect(elapsedRows(replay([userMessage(), assistantMessage(), redirect, assistantMessage()]))).toHaveLength(2);
 	});
 });
 
 describe("UiHelpers.renderSessionContext turn elapsed", () => {
-	beforeAll(async () => {
-		await initTheme();
+	beforeAll(() => {
+		initTheme();
 	});
-
-	function makeHarness(turnTimeOn: boolean): { ctx: InteractiveModeContext; helpers: UiHelpers } {
-		const ctx = {
-			chatContainer: new Container(),
-			transcriptMessageComponents: new WeakMap(),
-			pendingTools: new Map(),
-			ui: { requestRender: vi.fn() },
-			statusLine: { invalidate: vi.fn() },
-			updateEditorBorderColor: vi.fn(),
-			settings: Settings.isolated({ "display.showTokenUsage": true, "display.showTurnTime": turnTimeOn }),
-			addMessageToChat: (message: AgentMessage) => helpers.addMessageToChat(message),
-			session: {
-				retryAttempt: 0,
-				getToolByName: () => undefined,
-				sessionManager: {
-					getCwd: () => process.cwd(),
-					getConversationTip: () => undefined,
-					putBlobSync: () => undefined,
-				},
-			},
-			get viewSession() {
-				return (this as typeof ctx).session;
-			},
-			toolOutputExpanded: false,
-			hideThinkingBlock: false,
-			clearTransientSessionUi: () => {},
-			proseGithubRepo: () => () => undefined,
-		} as unknown as InteractiveModeContext;
-		const helpers = new UiHelpers(ctx);
-		ctx.addMessageToChat = message => helpers.addMessageToChat(message);
-		helpers.renderSessionContext({ messages } as SessionContext);
-		return transcriptText(ctx);
-	}
 
 	const user = userMessage();
 	const reply = assistantMessage();

@@ -102,6 +102,9 @@ describe("AgentSession prewalk", () => {
 	const bashTool = stubTool("bash", "ran");
 	const writeTool = stubTool("write", "wrote");
 	const todoTool = stubTool("todo", "listed");
+	const writeToolSchema = emptySchema;
+	const todoToolSchema = emptySchema;
+	const toolRegistry = new Map([recordTool, bashTool, writeTool, todoTool].map(tool => [tool.name, tool] as const));
 
 	/** A `bash` tool whose result carries one tool-command dispatch at `tier`. */
 	function commandBash(tool: string, tier: string): AgentTool {

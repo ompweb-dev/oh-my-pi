@@ -9,8 +9,8 @@ import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import * as ghCommon from "@oh-my-pi/pi-coding-agent/tools/gh-common";
+import { initTheme } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
 describe("InteractiveMode prose GitHub repo", () => {

@@ -165,8 +165,13 @@ describe("resolveAgentSkills", () => {
 });
 
 describe("agent frontmatter template", () => {
-	const render = (fields: Record<string, unknown>) =>
-		prompt.render(agentFrontmatterTemplate, { ...fields, body: "body" });
+	const render = (fields: {
+		name: string;
+		description: string;
+		skills?: string[];
+		hideSkills?: string[];
+		unhideSkills?: string[];
+	}) => prompt.render(agentFrontmatterTemplate, { ...fields, body: "body" });
 
 	test("round-trips an empty skills allowlist as skills: []", () => {
 		const out = render({ name: "worker", description: "desc", skills: [] });

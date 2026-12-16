@@ -38,7 +38,7 @@ function streamingEditFailure(opts: { path: string; error: string }): AgentEvent
 	};
 }
 
-function createHarness(opts: RecoveryHarnessOptions = {}): RecoveryHarness {
+function createHarness(): RecoveryHarness {
 	const state = {
 		settings: Settings.isolated({ "edit.streamingAbort": true }),
 		promptSequence: 0,
@@ -68,6 +68,7 @@ function createHarness(opts: RecoveryHarnessOptions = {}): RecoveryHarness {
 				persisted.push(args);
 			},
 		} as unknown as SessionManager,
+		model: () => undefined,
 		isDisposed: () => state.disposed,
 		promptGeneration: () => state.promptGeneration,
 		promptSequence: () => state.promptSequence,
@@ -147,7 +148,7 @@ describe("streaming edit recovery", () => {
 		const harness = createHarness();
 		harness.guard.maybeAbort(streamingEditFailure({ path: "src/broken.ts", error: "bad anchors" }));
 		harness.state.promptGeneration += 1;
-		await runRecoveryTask({ harness });
+		await runRecoveryTask(harness.tasks[0]);
 		expect(harness.appended.length).toBe(0);
 		expect(harness.continueCount()).toBe(0);
 	});
@@ -157,11 +158,11 @@ describe("streaming edit recovery", () => {
 		harness.guard.maybeAbort(streamingEditFailure({ path: "src/broken.ts", error: "bad anchors" }));
 		harness.refuse.next = true;
 
-		await runRecoveryTask({ harness });
+		await runRecoveryTask(harness.tasks[0]);
 		expect(harness.appended).toHaveLength(0);
 		expect(harness.persisted).toHaveLength(0);
 		harness.refuse.parked?.();
-		await runRecoveryTask({ harness, index: 1 });
+		await runRecoveryTask(harness.tasks[1]);
 
 		expect(harness.appended).toHaveLength(1);
 		expect(harness.continueCount()).toBe(1);
@@ -170,14 +171,14 @@ describe("streaming edit recovery", () => {
 	test("stops with a warning after the recovery budget is spent", () => {
 		const harness = createHarness();
 		for (let attempt = 0; attempt < 3; attempt++) {
-			guard.maybeAbort(failure);
-			guard.reset();
+			harness.guard.maybeAbort(failure);
+			harness.guard.reset();
 		}
-		expect(aborts).toHaveLength(3);
-		expect(tasks).toHaveLength(2);
-		expect(notices.find(notice => notice.level === "warning")?.message).toContain("stopped auto-recovery");
-		state.promptSequence++;
-		guard.maybeAbort(failure);
-		expect(tasks).toHaveLength(3);
+		expect(harness.aborts).toHaveLength(3);
+		expect(harness.tasks).toHaveLength(2);
+		expect(harness.notices.find(notice => notice.level === "warning")?.message).toContain("stopped auto-recovery");
+		harness.state.promptSequence++;
+		harness.guard.maybeAbort(failure);
+		expect(harness.tasks).toHaveLength(3);
 	});
 });

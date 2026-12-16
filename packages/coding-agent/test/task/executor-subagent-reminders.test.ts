@@ -465,9 +465,9 @@ describe("runSubprocess", () => {
 			prompts.push(text);
 			promptOptions.push(options);
 			if (promptIndex === 1) {
-				const assistant = createAssistantStopMessage("did some work");
-				state.messages.push(assistant);
-				emit({ type: "message_end", message: assistant });
+				const stopped = assistant("did some work");
+				state.messages.push(stopped);
+				emit({ type: "message_end", message: stopped });
 				return;
 			}
 			emit({
@@ -482,9 +482,7 @@ describe("runSubprocess", () => {
 			});
 		});
 
-		mockCreateAgentSession(session);
-
-		const result = await runSubprocess({ ...baseOptions, outputSchema: {} });
+		const { result } = await run(session, { outputSchema: {} });
 		expect(prompts.length).toBe(2);
 		expect(promptOptions).toHaveLength(2);
 		expect(promptOptions[0]?.attribution).toBe("agent");

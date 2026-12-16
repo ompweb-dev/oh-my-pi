@@ -4,11 +4,11 @@
  * parent receives the answer as the subagent's job.
  */
 import { expect, it, setSystemTime, vi } from "bun:test";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { Effort } from "@oh-my-pi/pi-ai";
 import { closeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import type { PreparedExtension } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { SubagentStopEvent } from "@oh-my-pi/pi-coding-agent/extensibility/shared-events";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
@@ -64,7 +64,7 @@ async function restoreInterruptedChild(
 		workPoolBatch?: boolean;
 	} = {},
 ) {
-	const cwd = path.join(root, "home", "work");
+	const cwd = workspace.join("home", "work");
 	await fs.mkdir(cwd, { recursive: true });
 	const notes = path.join(cwd, "notes.txt");
 	await Bun.write(notes, "the answer is 42\n");
@@ -135,6 +135,8 @@ async function restoreInterruptedChild(
 	const authStorage = createInMemoryAuthStorage();
 	authStorage.keys.setRuntime("mock", "test-key");
 	const modelRegistry = new ModelRegistry(authStorage);
+	const background = Promise.withResolvers<string>();
+	const paused = Promise.withResolvers<void>();
 	const readResults: Record<string, string[]> = { [SPAWN_MODEL]: [], [HANDOFF_MODEL]: [] };
 	const readEfforts: Record<string, (string | undefined)[]> = { [SPAWN_MODEL]: [], [HANDOFF_MODEL]: [] };
 	const mocks = [SPAWN_MODEL, HANDOFF_MODEL].map(id =>
@@ -198,8 +200,12 @@ async function restoreInterruptedChild(
 			getSessionFile: () => mainFile,
 			getCwd: () => cwd,
 			getArtifactManager: () => undefined,
+			getEntries: () => active.getEntries(),
+			getStorage: () => active.getStorage(),
+			appendCustomEntry: (customType: string, data?: unknown) => active.appendCustomEntry(customType, data),
+			flush: () => active.flush(),
 		},
-		asyncJobManager: manager,
+		asyncJobManager: workspace.manager,
 		settings,
 		effectiveExtensionRoots: { explicit: [], mode: "merge", configured: [], configuredLevel: "user" },
 		preparedExtensions: options.preparedExtensions,
@@ -219,7 +225,23 @@ async function restoreInterruptedChild(
 	try {
 		const outcome = await restoreSession(session);
 		expect(outcome.subagents).toEqual([AGENT_ID]);
-		return { delivered: await delivered.promise, readResults, readEfforts, mainFile };
+		if (options.pause) {
+			// The revived run is paused on its background job; wake it the way the
+			// case names: the job's result arriving, or an operator prompt landing
+			// in the idle session first.
+			await paused.promise;
+			if (options.pause === "async-result") {
+				background.resolve(BACKGROUND_RESULT);
+			} else {
+				const revived = AgentRegistry.global().get(AGENT_ID)?.session;
+				if (!revived || !isLocalAgentSession(revived)) {
+					throw new Error("Expected the revived subagent to be live on this thread");
+				}
+				await revived.waitForIdle();
+				await revived.prompt(OPERATOR_PROMPT);
+			}
+		}
+		return { delivered: await delivered.promise, deliveredIds, readResults, readEfforts, mainFile };
 	} finally {
 		await active.close();
 		authStorage.close();

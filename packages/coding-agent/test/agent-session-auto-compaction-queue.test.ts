@@ -539,7 +539,7 @@ describe("AgentSession auto-compaction queue resume", () => {
 
 		await session.compact();
 		await session.waitForIdle();
-		expect(prompted).toEqual([]);
+		expect(promptSpy).not.toHaveBeenCalled();
 	});
 
 	it("does not resume when compaction lands while a prompt is still in setup", async () => {

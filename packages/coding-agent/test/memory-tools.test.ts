@@ -11,7 +11,7 @@ import { HindsightApi } from "@oh-my-pi/pi-coding-agent/hindsight/client";
 import { type HindsightConfig, loadHindsightConfig } from "@oh-my-pi/pi-coding-agent/hindsight/config";
 import { HindsightSessionState } from "@oh-my-pi/pi-coding-agent/hindsight/state";
 import { mnemopiBackend } from "@oh-my-pi/pi-coding-agent/mnemopi/backend";
-import type { MnemopiBank } from "@oh-my-pi/pi-coding-agent/mnemopi/bank";
+import { MnemopiBank } from "@oh-my-pi/pi-coding-agent/mnemopi/bank";
 import { loadMnemopiConfig, type MnemopiBackendConfig } from "@oh-my-pi/pi-coding-agent/mnemopi/config";
 import { loadMnemopi, loadMnemopiCore } from "@oh-my-pi/pi-coding-agent/mnemopi/module";
 import {
@@ -28,7 +28,6 @@ import { MemoryRecallTool } from "@oh-my-pi/pi-coding-agent/tools/memory-recall"
 import { MemoryReflectTool } from "@oh-my-pi/pi-coding-agent/tools/memory-reflect";
 import { MemoryRetainTool } from "@oh-my-pi/pi-coding-agent/tools/memory-retain";
 import { resetMemoryForTests } from "@oh-my-pi/pi-mnemopi";
-import { BeamMemory } from "@oh-my-pi/pi-mnemopi/core/beam";
 import { currentEmbeddingModel } from "@oh-my-pi/pi-mnemopi/core/embeddings";
 import { withMnemopiRuntimeOptions } from "@oh-my-pi/pi-mnemopi/core/runtime-options";
 import { currentLoopPhase, isEnoent, logger, TempDir } from "@oh-my-pi/pi-utils";
@@ -792,7 +791,7 @@ describe("Mnemopi backend lifecycle", () => {
 				...(options.embeddingModel ? { "mnemopi.embeddingModel": options.embeddingModel } : {}),
 			});
 			// Same model the started backend reconciles against; a mismatch makes start wipe these vectors.
-			const backendModel = loadMnemopiConfig(settings, path.dirname(tempDbPath!)).providerOptions.embeddingModel;
+			const backendModel = loadMnemopiConfig(settings, tmp.path()).providerOptions.embeddingModel;
 			// Embeddings stay off on the seed so `remember` schedules no provider work; only the model is kept.
 			const seed = registerMnemopiState(
 				makeMnemopiConfig({
@@ -802,19 +801,29 @@ describe("Mnemopi backend lifecycle", () => {
 				}),
 			);
 			const seedMemory = seed.getScopedRetainTarget().memory;
-			const model = withMnemopiRuntimeOptions(seedMemory.runtimeOptions, () => currentEmbeddingModel());
+			// The bank lives on the store worker, so its runtime options are not readable here; the model
+			// name the seed was opened with is the one `currentEmbeddingModel` resolves under them.
+			const model = withMnemopiRuntimeOptions({ embeddings: { model: backendModel } }, () =>
+				currentEmbeddingModel(),
+			);
 			const ids: string[] = [];
 			for (let index = 0; index < 3; index += 1) {
-				const id = seedMemory.remember(`warm note ${index}`, {
-					source: "coding-agent-retain",
-					scope: "bank",
-					extract: false,
-				});
-				ids.push(id);
-				seedMemory.beam.db.run(
-					"INSERT OR REPLACE INTO memory_embeddings (memory_id, embedding_json, model) VALUES (?, '[1,0]', ?)",
-					[id, model],
+				ids.push(
+					await seedMemory.remember(`warm note ${index}`, {
+						source: "coding-agent-retain",
+						scope: "bank",
+						extract: false,
+					}),
 				);
+			}
+			{
+				using db = bankDb(seedMemory);
+				for (const id of ids) {
+					db.run(
+						"INSERT OR REPLACE INTO memory_embeddings (memory_id, embedding_json, model) VALUES (?, '[1,0]', ?)",
+						[id, model],
+					);
+				}
 			}
 			await seed.dispose({ consolidate: false });
 			registeredMnemopiState = undefined;
@@ -830,81 +839,73 @@ describe("Mnemopi backend lifecycle", () => {
 				getHindsightSessionState: () => undefined,
 				subscribe: () => () => {},
 			} as never;
-			const warm = vi.spyOn(BeamMemory.prototype, "warmRecallCache");
+			const warm = vi.spyOn(MnemopiBank.prototype, "warmRecallCache");
 			await mnemopiBackend.start({
 				session,
 				settings,
 				modelRegistry: modelRegistry as never,
-				agentDir: path.dirname(tempDbPath!),
+				agentDir: tmp.path(),
 				taskDepth: 0,
 			});
 			const started = getMnemopiSessionState(session);
 			if (!started) throw new Error("Mnemopi state was not installed");
 			registeredMnemopiState = started;
-			// Spied right after start resolves: warmup yields to the event loop before its first query.
-			const query = vi.spyOn(started.getScopedRecallTargets()[0].memory.beam.db, "query");
-			const vectorReads = () =>
-				query.mock.calls.filter(
-					([sql]) => sql.includes("FROM memory_embeddings WHERE ") && sql.includes("memory_id IN"),
-				).length;
-			return { started, warm, vectorReads, ids };
+			return { started, warm, ids };
 		};
 
-		it("warms the recall bank's vectors in the background so the next recall reads none", async () => {
-			const { started, warm, vectorReads, ids } = await startSeededBank({ embeddingModel: "warmup-bank-model" });
-			expect(vectorReads()).toBe(0);
+		it("warms the recall bank's vectors in the background at start, and recall finds the seeded rows", async () => {
+			const { started, warm, ids } = await startSeededBank({ embeddingModel: "warmup-bank-model" });
+			// Warmup runs on the store worker; from here only its invocation and completion are visible,
+			// not the worker-side vector reads it saves the next recall.
+			expect(warm).toHaveBeenCalledWith({ channelId: "default" }, expect.any(AbortSignal));
 
 			await Promise.all(warm.mock.results.map(result => result.value));
-			const warmedReads = vectorReads();
-			expect(warmedReads).toBeGreaterThan(0);
 
 			const target = started.getScopedRecallTargets()[0];
-			const results = await target.memory.recall("qqqzzz", 10, {
+			const results = await target.memory.recallEnhanced("qqqzzz", 10, {
 				channelId: target.bank,
 				queryEmbedding: [1, 0],
 			});
 			expect(results.map(result => result.id).sort()).toEqual([...ids].sort());
-			expect(vectorReads()).toBe(warmedReads);
 		});
 
-		it("cancels warmup on dispose while the db is open and consolidation holds the close back", async () => {
-			const { started, warm, vectorReads } = await startSeededBank();
-			const db = started.getScopedRecallTargets()[0].memory.beam.db;
+		it("cancels warmup on dispose while consolidation holds the bank close back", async () => {
+			const { started, warm } = await startSeededBank();
+			const memory = started.getScopedRecallTargets()[0].memory;
 			const consolidated = Promise.withResolvers<void>();
 			vi.spyOn(started, "consolidate").mockReturnValue(consolidated.promise);
 
 			const disposing = started.dispose();
 			try {
-				// Let the warmup finish, aborted or not, while the close is held; the reads below are then final.
+				// Dispose aborts the warmup's signal, so its promise settles instead of hanging on the
+				// worker; the bank itself stays open until the held consolidation lets the close run.
 				await Promise.all(warm.mock.results.map(result => result.value));
-				expect(db.query("SELECT 1 AS ok").get()).toEqual({ ok: 1 });
-				expect(vectorReads()).toBe(0);
+				expect(warm.mock.calls[0]?.[1]?.aborted).toBe(true);
+				await expect(memory.getStats()).resolves.toMatchObject({ mode: "beam" });
 			} finally {
 				consolidated.resolve();
 				await disposing;
 			}
-			expect(vectorReads()).toBe(0);
+			await expect(memory.getStats()).rejects.toThrow("Mnemopi bank is closed.");
 			registeredMnemopiState = undefined;
 		});
 
 		it("does not warm when auto-recall is off", async () => {
-			const { warm, vectorReads } = await startSeededBank({ autoRecall: false });
+			const { warm } = await startSeededBank({ autoRecall: false });
 			await settle();
 			expect(warm).not.toHaveBeenCalled();
-			expect(vectorReads()).toBe(0);
 		});
 
 		it("does not warm when embeddings are disabled", async () => {
-			const { warm, vectorReads } = await startSeededBank({ noEmbeddings: true });
+			const { warm } = await startSeededBank({ noEmbeddings: true });
 			await settle();
 			expect(warm).not.toHaveBeenCalled();
-			expect(vectorReads()).toBe(0);
 		});
 
 		it("does not warm for an aliased subagent state", async () => {
 			const settings = Settings.isolated({ "memory.backend": "mnemopi" });
 			const parentState = registerMnemopiState(makeMnemopiConfig({ providerOptions: embeddingProviderOptions }));
-			const warm = vi.spyOn(BeamMemory.prototype, "warmRecallCache");
+			const warm = vi.spyOn(MnemopiBank.prototype, "warmRecallCache");
 			const childSession = {
 				sessionId: "child-session-id",
 				settings,
@@ -915,7 +916,7 @@ describe("Mnemopi backend lifecycle", () => {
 				session: childSession,
 				settings,
 				modelRegistry: {} as never,
-				agentDir: path.dirname(tempDbPath!),
+				agentDir: tmp.path(),
 				taskDepth: 1,
 				parentMnemopiSessionState: parentState,
 			});
