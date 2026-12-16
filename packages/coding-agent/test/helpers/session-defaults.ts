@@ -20,6 +20,9 @@ export function createSessionDefaults() {
 		dispose: async () => {},
 		setIrcWakeTurnObserver: () => {},
 		holdIrcWakes: () => () => {},
+		// The executor's driving monitor owns the session's continuations for
+		// the run (attachDrivingMonitor); a fake has none to disown.
+		ownContinuations: () => () => {},
 		whenTurnAdmissible: async () => {},
 		isParentIrcSteer: () => false,
 		isAdvisorActive: () => false,

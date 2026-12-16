@@ -917,7 +917,15 @@ export class TranscriptPresenter {
 				const result = call.facts.result();
 				return result && !call.facts.partial() ? this.#spotlightNotice(call.id, result) : undefined;
 			};
-			return [<ToolBlock call={call} />, notice];
+			// The block painter draws only the block's first node (the notice after
+			// it is native-only), so the card and its passive-context lines —
+			// ToolBlock's sibling array — must stack inside that one node.
+			return [
+				<col gap="none">
+					<ToolBlock call={call} />
+				</col>,
+				notice,
+			];
 		};
 		const block = this.#mount(factory, { before, compact: () => call.facts.presentation() !== "full" });
 		if (striking) (block as EntryTagged)[kToolStrike] = striking.peek;
@@ -1153,7 +1161,10 @@ export class TranscriptPresenter {
 				if (unattached) for (const [id, result] of unattached) nodes.push(this.#spotlightNotice(id, result));
 				return nodes;
 			};
-			return [ReadGroupBlock({ group }), notices];
+			// As with a tool card: the block painter draws only the first node
+			// (the notices are native-only), so the group and its
+			// passive-context lines stack inside that one node.
+			return [<col gap="none">{ReadGroupBlock({ group })}</col>, notices];
 		};
 		const block = this.#mount(factory, { before: options?.before, compact: group.compact });
 		const pending: PendingTool = {

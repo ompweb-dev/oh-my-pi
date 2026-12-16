@@ -5436,7 +5436,12 @@ async function driveFollowUpTurn(
 	const promptOwnership: PromptOwnership = {
 		attach: () => {
 			attemptUnsubscribe();
-			attemptUnsubscribe = monitor.attach(session);
+			// Like a first run, the driving monitor owns the session's
+			// continuations while attached: a turn landing while this run
+			// is paused (an operator prompt, an async-result delivery)
+			// belongs to the run instead of opening a wake observation
+			// with a second parent job.
+			attemptUnsubscribe = attachDrivingMonitor(monitor, session);
 			// A kept-alive session reuses its YieldTool across turns; clear the prior run's incremental-section
 			// flag and retry counters so this turn's guards evaluate against its own state, not stale accumulators.
 			resetYieldTurnState(session.getToolByName("yield"));

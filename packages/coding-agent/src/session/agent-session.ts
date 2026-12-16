@@ -2547,6 +2547,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	#startTurnObservation(records: AgentMessage[]): TurnObservation | undefined {
 		if (this.#turnGate.held) return undefined;
+		// A driving executor monitor owns every turn of its run (see
+		// {@link ownContinuations}): a turn started while it is attached —
+		// a continuation, an async-result delivery, or an operator prompt
+		// landing while the run is paused on background work — belongs to
+		// that run, so the wake observer must not open a second monitor
+		// (and a second parent job) for it.
+		if (this.#continuationOwners > 0) return undefined;
 		const open = this.#openTurnObservation;
 		if (open) {
 			if (!open.turnEnded) return undefined;

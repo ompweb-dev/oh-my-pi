@@ -995,7 +995,9 @@ describe("runSubprocess subagent_stop", () => {
 		const result = await runSubprocess({ ...baseOptions(id), outputSchema });
 
 		expect(harness.yieldErrors).toHaveLength(1);
-		expect(harness.yieldErrors[0]).toContain("none were submitted");
+		expect(harness.yieldErrors[0]).toContain(
+			"only finalizes sections submitted since the last complete result (if any), and there are none",
+		);
 		expect(result.exitCode).toBe(0);
 		expect(JSON.parse(result.output)).toEqual({ findings: ["fresh"] });
 	});

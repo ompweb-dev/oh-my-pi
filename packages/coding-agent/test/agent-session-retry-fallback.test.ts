@@ -8886,10 +8886,13 @@ describe("AgentSession retry fallback", () => {
 	 * Startup shape behind the spurious Copilot `-1m` warnings: credential-scoped
 	 * hydration replays a cache row (status `cached`) that lacks an id the online
 	 * refresh supplies. `publishVariant` stands in for that refresh writing the row.
+	 * The later pair's base is `gpt-5.4-nano`: the curated `-1m` siblings
+	 * (gpt-5.6-sol-1m among them) are seeded into the bundled catalog, so only a
+	 * non-seeded variant is still discovery-supplied and unknown at startup.
 	 */
 	async function hydrateCopilotCacheWithoutVariant(dir: TempDir, auth: AuthStorage) {
 		const cachedPair = copilotLongContextPair("gpt-5.6-luna");
-		const laterPair = copilotLongContextPair("gpt-5.6-sol");
+		const laterPair = copilotLongContextPair("gpt-5.4-nano");
 		auth.keys.setRuntime("github-copilot", "ghp_startup_validation_token");
 		const cacheDbPath = path.join(dir.path(), "models.db");
 		const cacheProviderId = resolveModelCacheProviderId("github-copilot", { apiKey: "ghp_startup_validation_token" });
@@ -8940,7 +8943,7 @@ describe("AgentSession retry fallback", () => {
 		try {
 			const { registry, variantSelector, publishVariant } = await hydrateCopilotCacheWithoutVariant(dir, auth);
 			expect(registry.getProviderDiscoveryState("github-copilot")?.status).toBe("cached");
-			expect(registry.find("github-copilot", "gpt-5.6-sol-1m")).toBeUndefined();
+			expect(registry.find("github-copilot", "gpt-5.4-nano-1m")).toBeUndefined();
 			const warning = `Fallback chain for role 'default' references unknown model: ${variantSelector}`;
 
 			session = createChainSession(registry, [variantSelector]);
@@ -8953,7 +8956,7 @@ describe("AgentSession retry fallback", () => {
 			// Let the session's post-discovery revalidation (armed by validation) run.
 			await scheduler.wait(0);
 
-			expect(registry.find("github-copilot", "gpt-5.6-sol-1m")).toBeDefined();
+			expect(registry.find("github-copilot", "gpt-5.4-nano-1m")).toBeDefined();
 			expect(session.configWarnings).not.toContain(warning);
 		} finally {
 			await session?.dispose();

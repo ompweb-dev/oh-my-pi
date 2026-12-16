@@ -572,6 +572,14 @@ describe("IRC wake turn subagent_stop (real session)", () => {
 		await run.session.waitForIrcReplies();
 		await run.session.waitForIdle();
 		await run.session.waitForTurnObservations();
+		// The parked newer wake resumes through the idle delivery window, so
+		// its turn starts about a second after the hold releases — after the
+		// waits above, which only cover the first wake's reply, turn, and
+		// observation. Poll for its model call, then let its turn settle.
+		for (let tick = 0; run.mock.calls.length < 3 && tick < 200; tick++) await scheduler.wait(10);
+		await run.session.waitForIrcReplies();
+		await run.session.waitForIdle();
+		await run.session.waitForTurnObservations();
 
 		// The continuation ran next and its yield was judged and published; only then did the newer wake run.
 		expect(run.mock.calls).toHaveLength(3);
