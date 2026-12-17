@@ -269,6 +269,14 @@
 ### Changed
 
 - `grep` and `ast_grep` results with no matches render as one line with `0 matches` in the warning color, dropping the separate `No matches found` row ([#18700](https://github.com/can1357/oh-my-pi/pull/18700) by [@JustasMasiulis](https://github.com/JustasMasiulis))
+
+## [19.7.1] - 2026-12-17
+
+### Added
+
+- Overlays can anchor directly to a node, even in another region, using `anchor={{ node, side }}`. In Tern, an overlay child keyed `end` appears at the end of the title row.
+- Editors and inputs now emit a `hold` UI event and call `onHold` when TSP reports a held key listed in the component’s `hold` prop.
+
 ## [19.7.0] - 2026-12-15
 
 ### Added

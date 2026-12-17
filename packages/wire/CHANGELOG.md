@@ -5,6 +5,14 @@
 ### Added
 
 - Developer messages accept an optional `passiveToolContext` marker so hosts can recognize passive context emitted after a tool batch ([#13269](https://github.com/can1357/oh-my-pi/pull/13269) by [@andrebrait](https://github.com/andrebrait)).
+
+## [19.7.1] - 2026-12-17
+
+### Added
+
+- TSP overlays now accept `meta` for muted text after the title and `end` for a child at the end of the title row.
+- TSP `editor` and `input` components can now use the `hold` prop to specify which keys to track. The terminal emits a `hold` event when a tracked key hold begins and again when it ends.
+
 ## [19.7.0] - 2026-12-15
 
 ### Added

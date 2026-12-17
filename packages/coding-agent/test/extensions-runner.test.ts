@@ -1922,7 +1922,7 @@ describe("ExtensionRunner", () => {
 			expect(select).toHaveBeenCalledWith(
 				expect.stringContaining("Allow tool: dangerous_tool"),
 				["Approve", "Approve dangerous_tool for this session", "Deny"],
-				{ signal: expect.any(AbortSignal), approval: true },
+				{ signal: expect.any(AbortSignal), approval: true, toolCallId: "call" },
 			);
 		});
 
@@ -1999,6 +1999,7 @@ describe("ExtensionRunner", () => {
 			expect(select).toHaveBeenLastCalledWith(expect.any(String), ["Approve", "Deny"], {
 				signal: expect.any(AbortSignal),
 				approval: true,
+				toolCallId: "call-critical",
 			});
 			// A new session starts without the grant.
 			await sessionManager.newSession();
@@ -2080,8 +2081,10 @@ describe("ExtensionRunner", () => {
 			const runner = new ExtensionRunner([], new ExtensionRuntime(), tempDir.path(), persistent, modelRegistry);
 			const onDiskAtPrompt: unknown[][] = [];
 			const answers = ["Approve", "Deny"];
-			selectWith(runner, async () => {
+			const dialogOptions: (ExtensionUIDialogOptions | undefined)[] = [];
+			selectWith(runner, async (_title, _options, options) => {
 				onDiskAtPrompt.push(records());
+				dialogOptions.push(options);
 				return answers.shift();
 			});
 			const wrapper = wrap(approvalTool, runner);
@@ -2112,6 +2115,8 @@ describe("ExtensionRunner", () => {
 				parentToolCallId: "eval-call",
 			});
 			expect(onDiskAtPrompt).toEqual([[approvedRequest], [approvedRequest, approvedResolution, deniedRequest]]);
+			// The prompt names the call it gates, and for an eval-dispatched call the eval call too.
+			expect(dialogOptions[1]).toMatchObject({ toolCallId: "call-denied", parentToolCallId: "eval-call" });
 			expect(records()).toEqual([
 				approvedRequest,
 				approvedResolution,

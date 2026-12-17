@@ -39,13 +39,16 @@ import { __resetDirsFromEnvForTests, setAgentDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { localSession } from "../helpers/local-session";
 import {
+	bundledModel,
 	executorOptions,
+	fakeModelRegistry,
 	fakeSession,
 	mockCreateAgentSession,
+	selectorOf,
 	spawnWith,
 	taskAgent,
-	yieldingSession,
 	yieldEnd,
+	yieldingSession,
 } from "../helpers/ucodingagen9";
 import { type ExecutorOptions, runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
@@ -56,6 +59,9 @@ import { removeSyncWithRetries, removeWithRetries } from "@oh-my-pi/pi-utils";
 
 import { cfgTierAnthropic, cfgTierGoogle, cfgTierOpenai } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { effortCeilingFor } from "@oh-my-pi/pi-coding-agent/thinking/levels";
+
+const sol = () => bundledModel("openai-codex", "gpt-5.6-sol");
+const sonnet = () => bundledModel("anthropic", "claude-sonnet-4-5");
 
 function createMockSession(
 	onPrompt: (params: { emit: (event: AgentSessionEvent) => void }) => void | Promise<void>,
@@ -938,6 +944,42 @@ describe("runSubprocess per-agent service-tier overrides", () => {
 		expect(childTiers(sessionOptions, anthropicModel)).toEqual({ anthropic: "priority" });
 		expect(childTiers(sessionOptions, openAIModel)).toEqual({ openai: "priority" });
 		expect(childTiers(sessionOptions, undefined)).toEqual({});
+	});
+});
+
+describe("runSubprocess user-tagged model agents", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	/** Spawns `m1`, tagged with the Anthropic model, under an OpenAI parent whose credentials always work. */
+	const spawnTagged = (available: Model[], taggedKey: string | undefined) =>
+		spawnWith({
+			agent: { ...taskAgent, name: "m1", model: [selectorOf(sonnet())] },
+			pinnedModel: true,
+			parentActiveModelPattern: selectorOf(sol()),
+			modelRegistry: fakeModelRegistry(available, async model =>
+				model.provider === "anthropic" ? taggedKey : "test-key",
+			),
+		});
+
+	it("runs the tagged model while its provider has credentials", async () => {
+		const { result, forwarded } = await spawnTagged([sonnet(), sol()], "test-key");
+
+		expect(result.exitCode).toBe(0);
+		expect(forwarded?.model?.provider).toBe("anthropic");
+	});
+
+	it.each([
+		["has no usable credentials", [sonnet(), sol()], "/login anthropic"],
+		["is no longer available", [sol()], "not an available model"],
+	])("refuses the spawn, never running the parent's model, when the model %s", async (_, available, reason) => {
+		const { result, spy } = await spawnTagged(available, undefined);
+
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain(selectorOf(sonnet()));
+		expect(result.stderr).toContain(reason);
+		expect(spy).not.toHaveBeenCalled();
 	});
 });
 

@@ -54,6 +54,7 @@ import type { SingleResult, TaskParams } from "@oh-my-pi/pi-coding-agent/task/ta
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
+import { liveAfterGc } from "../helpers/gc";
 import { createSessionDefaults } from "../helpers/session-defaults";
 
 import { cfgRetryModelFallback } from "@oh-my-pi/pi-coding-agent/session/settings";
@@ -528,7 +529,12 @@ describe("structured subagent policy", () => {
 			"task.isolation.enabled": false,
 		});
 		const parent = Object.assign(session({ settings, sessionAgents: [tagged, untagged] }), {
-			modelRegistry: { authStorage: {}, refresh: async () => {}, getAvailable: () => [model] },
+			modelRegistry: {
+				authStorage: {},
+				refresh: async () => {},
+				awaitBackgroundRefresh: async () => {},
+				getAvailable: () => [model],
+			},
 			getApiKey: async () => "test-key",
 		});
 		const create = vi.spyOn(sdkModule, "createAgentSession").mockImplementation(async () => {
@@ -584,6 +590,30 @@ describe("structured subagent policy", () => {
 		expect(create.mock.calls[0]?.[0]?.thinkingLevelCeiling).toBeUndefined();
 		expect(create.mock.calls[3]?.[0]?.thinkingLevelCeiling).toBeUndefined();
 	});
+	it("pins a tagged agent to its model until an operator override or a spawn hook replaces it", async () => {
+		mockDiscovery();
+		const tagged: AgentDefinition = { ...AGENT, name: "m1", model: ["b/y"] };
+		const dispatched: executorModule.ExecutorOptions[] = [];
+		vi.spyOn(executorModule, "runSubprocess").mockImplementation(async options => {
+			dispatched.push(options);
+			return result();
+		});
+		const spawnTagged = async (config: Config = {}, reroute?: string) => {
+			const parent = session({ sessionAgents: [tagged], config });
+			if (reroute) parent.emitBeforeSubagentSpawn = async () => ({ model: reroute });
+			const settled = await runStructuredSubagent(request({ session: parent, agent: "m1", retainArtifacts: true }));
+			await fs.rm(settled.artifactsDir, { recursive: true, force: true });
+		};
+
+		await spawnTagged();
+		await spawnTagged({ "task.agentModelOverrides": { m1: GPT } });
+		await spawnTagged({}, GPT);
+		const untagged = await runStructuredSubagent(request({ retainArtifacts: true }));
+		await fs.rm(untagged.artifactsDir, { recursive: true, force: true });
+
+		expect(dispatched.map(options => options.pinnedModel)).toEqual([true, false, false, false]);
+	});
+
 	it("holds the parent on an inline child until it settles, but not on a detached one", async () => {
 		mockDiscovery();
 		const awaits = AgentRegistry.global().awaits;
@@ -1267,12 +1297,14 @@ describe("structured subagent policy", () => {
 			remaining = alive();
 		}
 
+		// A leak pins every spawner; the conservative stack scan may pin the last one dropped (see liveAfterGc).
+		expect(await liveAfterGc(spawners)).toBeLessThanOrEqual(1);
 		expect(kept).toHaveLength(3);
 		for (const options of kept) {
 			expect(options.extensionRoots?.()).toBe(roots);
 			expect(options.customTools?.map(tool => tool.name)).toEqual(["review_echo"]);
 		}
-		expect(remaining).toBe(0);
+		expect(remaining).toBeLessThanOrEqual(1);
 		// With its spawner gone, the child's kernel-defined tool reports itself unavailable.
 		const tool = kept[0]!.customTools![0]!;
 		const outcome = await tool.execute("call-1", {}, undefined, undefined as never, undefined);
@@ -1329,6 +1361,49 @@ describe("structured subagent policy", () => {
 
 		expect(artifactsDirsFromRegistry()).toEqual([]);
 		await expect(fs.stat(artifactsDir ?? "")).rejects.toThrow();
+	});
+
+	it("keeps a parked agent's transcript in a temporary lease until its lifecycle releases it", async () => {
+		// `--no-session` runs lease a temp dir that also holds the child's transcript. The async job's
+		// cleanup used to delete it once the result was delivered, so a message to the parked agent
+		// failed to revive it (ENOENT on `<id>.jsonl`).
+		AgentRegistry.resetGlobalForTests();
+		AgentLifecycleManager.resetGlobalForTests();
+		try {
+			mockDiscovery();
+			let transcript = "";
+			vi.spyOn(executorModule, "runSubprocess").mockImplementation(async options => {
+				// What the executor does for a kept-alive child: transcript in the lease, then lifecycle adoption.
+				transcript = path.join(options.artifactsDir!, `${options.id}.jsonl`);
+				await Bun.write(transcript, "{}\n");
+				const ref = AgentRegistry.global().register({
+					id: options.id,
+					displayName: "worker",
+					kind: "sub",
+					session: null,
+					sessionFile: transcript,
+					status: "parked",
+				});
+				AgentLifecycleManager.global().adopt(options.id, { idleTtlMs: 0, onRelease: options.onRelease }, ref);
+				return { ...result(), id: options.id };
+			});
+			const retained: Array<() => Promise<void>> = [];
+
+			const settled = await runStructuredSubagent(
+				request({ detached: true, retainArtifacts: true, onArtifactsRetained: cleanup => retained.push(cleanup) }),
+			);
+			expect(retained).toHaveLength(1);
+			await retained[0]!();
+
+			expect(await Bun.file(transcript).exists()).toBe(true);
+			expect(artifactsDirsFromRegistry()).toContain(settled.artifactsDir);
+			expect(await AgentLifecycleManager.global().release(settled.result.id)).toBe(true);
+			await expect(fs.stat(settled.artifactsDir)).rejects.toThrow();
+			expect(artifactsDirsFromRegistry()).toEqual([]);
+		} finally {
+			await AgentLifecycleManager.global().dispose();
+			AgentRegistry.resetGlobalForTests();
+		}
 	});
 
 	it("reports a run that failed before yielding as unavailable, not schema-invalid", async () => {
