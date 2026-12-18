@@ -116,7 +116,10 @@ describe("client message correlation", () => {
 		expect(status.queuedMessages.clientMessageIds?.followUp).toEqual(["queued-1"]);
 		expect(status.queuedMessages.messageOrigins?.followUp).toEqual([ORIGIN]);
 		expect(status.unresolvedClientMessageIds).toEqual([]);
-		expect(sessionState(session).queuedMessages.messageOrigins?.followUp).toEqual([ORIGIN]);
+		const state = sessionState(session);
+		expect(state.supportsClientMessageIds).toBe(true);
+		expect(state.queuedMessages.clientMessageIds).toEqual({ steering: [], followUp: ["queued-1"] });
+		expect(state.queuedMessages.messageOrigins?.followUp).toEqual([ORIGIN]);
 
 		await run;
 		await session.waitForIdle();

@@ -7,13 +7,14 @@ import { buildAvailableSlashCommands } from "@oh-my-pi/pi-coding-agent/slash-com
 import { parseConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { calculateTokensPerSecond } from "@oh-my-pi/pi-coding-agent/utils/token-rate";
 import type { CommandTable, FrameTable } from "./types";
-import { queuedMessageOrigins } from "../correlation";
+import { queuedClientMessageIds, queuedMessageOrigins } from "../correlation";
 import { scheduledPromptInfo } from "../usage-reset";
 
 // shortcut: RPC's get_state first awaits its goal controller and counts a scheduled goal turn as unsettled;
 // that controller is RPC transport state, so add it here when the runner ports goals.
 export function sessionState(session: AgentSession) {
 	const queued = session.getQueuedMessages();
+	const clientMessageIds = queuedClientMessageIds(session);
 	const messageOrigins = queuedMessageOrigins(session);
 	return {
 		model: session.model,
@@ -27,6 +28,7 @@ export function sessionState(session: AgentSession) {
 		sessionId: session.sessionId,
 		sessionName: session.sessionName,
 		autoCompactionEnabled: session.autoCompactionEnabled,
+		supportsClientMessageIds: true,
 		queuedMessageCount: session.queuedMessageCount,
 		hasPendingAsyncWork: session.wakeSources !== undefined,
 		isSettled: isSessionSettled(session),
@@ -34,6 +36,7 @@ export function sessionState(session: AgentSession) {
 			steering: [...queued.steering],
 			followUp: [...queued.followUp],
 			liveSteered: queued.liveSteered,
+			...(clientMessageIds ? { clientMessageIds } : {}),
 			...(messageOrigins ? { messageOrigins } : {}),
 		},
 		todoPhases: session.getTodoPhases(),

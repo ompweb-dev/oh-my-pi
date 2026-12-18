@@ -45,7 +45,12 @@ describe("ompweb channel", () => {
 		const res = await host.command("get_state");
 		expect(res).toMatchObject({
 			ok: true,
-			data: { sessionId: test.session.sessionId, model: { provider: "mock", id: "mock-model" }, isStreaming: false },
+			data: {
+				sessionId: test.session.sessionId,
+				model: { provider: "mock", id: "mock-model" },
+				isStreaming: false,
+				supportsClientMessageIds: true,
+			},
 		});
 	});
 
