@@ -5,6 +5,13 @@
 ### Fixed
 
 - Fixed `pathIsWithin()` and `relativePathWithinRoot()` treating a child whose name starts with two dots, such as `..cache`, as outside its root ([#14458](https://github.com/can1357/oh-my-pi/pull/14458) by [@andrebrait](https://github.com/andrebrait))
+
+## [19.8.0] - 2026-12-17
+
+### Changed
+
+- `browsers.install()` now resumes an interrupted browser download instead of starting over.
+
 ## [19.7.0] - 2026-12-15
 
 ### Fixed

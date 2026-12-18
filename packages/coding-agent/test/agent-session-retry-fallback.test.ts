@@ -57,7 +57,7 @@ import { resolveModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-model
 import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { parseModelString } from "@oh-my-pi/pi-coding-agent/config/model-selector";
-import { parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { formatModelStringWithRouting, parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { editVariantForModel } from "@oh-my-pi/pi-coding-agent/utils/edit-mode";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
@@ -204,6 +204,24 @@ function untilEvent(session: AgentSession, match: (event: AgentSessionEvent) => 
 		if (match(event)) resolve();
 	});
 	return promise;
+}
+
+/** Resolves on the session's next `type` event; rejects after 5s. */
+function nextSessionEvent(session: AgentSession, type: AgentSessionEvent["type"]): Promise<void> {
+	return withTimeout(
+		untilEvent(session, event => event.type === type),
+		5_000,
+		`${type} was not emitted after discovery settled`,
+	);
+}
+
+type CatalogModelDefaults = "name" | "reasoning" | "input" | "cost" | "maxTokens";
+/** A discovery-style catalog model: free, text-only, reasoning, 32K output unless overridden. */
+function catalogModel<TApi extends Api>(
+	spec: Omit<ModelSpec<TApi>, CatalogModelDefaults> & Partial<Pick<ModelSpec<TApi>, CatalogModelDefaults>>,
+): Model<TApi> {
+	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	return buildModel<TApi>({ name: spec.id, reasoning: true, input: ["text"], cost, maxTokens: 32_000, ...spec });
 }
 
 const isAdvisorUnavailable = (event: AgentSessionEvent) =>
@@ -9386,6 +9404,56 @@ describe("AgentSession retry fallback", () => {
 		expect(session.model?.id).toBe("deepseek-v4-tiered");
 		expect(session.model?.contextWindow).toBe(400_000);
 		expect(session.getContextUsage()?.contextWindow).toBe(400_000);
+	});
+
+	it("revokes a pass speed on discovery even when the selected model and window stay the same", async () => {
+		const model = catalogModel({
+			provider: "stencil",
+			api: "openai-responses",
+			id: "openai/gpt-6.2-sol",
+			baseUrl: "https://pass.example.test/v1",
+			contextWindow: 128_000,
+			serviceTiers: ["priority", "ultrafast"],
+		});
+		const { promise: discovered, resolve: settleDiscovery } = Promise.withResolvers<void>();
+		vi.spyOn(h.registry, "awaitInitialBackgroundRefresh").mockReturnValue(discovered);
+		vi.spyOn(h.registry, "find").mockReturnValue({ ...model, serviceTiers: ["priority"] });
+		const { session } = h.fallback({
+			model,
+			session: { rebindModelAfterDiscovery: true, serviceTierByFamily: { openai: "ultrafast" } },
+		});
+		expect(session.isFastModeActive()).toBe(true);
+		const changed = nextSessionEvent(session, "model_changed");
+		settleDiscovery();
+		await changed;
+		expect(session.isFastModeActive()).toBe(false);
+		expect(session.model && session.effectiveServiceTier(session.model)).toBeUndefined();
+	});
+
+	it("keeps an upstream pin when the post-discovery rebind refreshes the window", async () => {
+		const routedModel = (contextWindow: number, upstream?: string) =>
+			catalogModel({
+				id: "z-ai/glm-tiered",
+				api: "openai-completions",
+				provider: "openrouter",
+				baseUrl: "https://openrouter.ai/api/v1",
+				contextWindow,
+				...(upstream ? { compat: { openRouterRouting: { only: [upstream] } } } : {}),
+			});
+		const { promise: discovered, resolve: settleDiscovery } = Promise.withResolvers<void>();
+		vi.spyOn(h.registry, "awaitInitialBackgroundRefresh").mockReturnValue(discovered);
+		vi.spyOn(h.registry, "find").mockReturnValue(routedModel(128_000));
+		const { session } = h.fallback({
+			model: routedModel(200_000, "cerebras"),
+			session: { rebindModelAfterDiscovery: true },
+		});
+
+		const modelChanged = nextSessionEvent(session, "model_changed");
+		settleDiscovery();
+		await modelChanged;
+
+		expect(session.model?.contextWindow).toBe(128_000);
+		expect(session.model && formatModelStringWithRouting(session.model)).toBe("openrouter/z-ai/glm-tiered@cerebras");
 	});
 
 	it("warns on unknown or malformed model-selector chain keys at startup", () => {

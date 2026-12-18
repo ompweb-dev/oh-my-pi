@@ -6,6 +6,12 @@
 
 - Developer messages accept an optional `passiveToolContext` marker so hosts can recognize passive context emitted after a tool batch ([#13269](https://github.com/can1357/oh-my-pi/pull/13269) by [@andrebrait](https://github.com/andrebrait)).
 
+## [19.8.0] - 2026-12-17
+
+### Breaking Changes
+
+- Removed `DEFAULT_SPOTLIGHT_URL`. The Spotlight endpoint is now derived from `STENCIL_CLOUD_URL`.
+
 ## [19.7.1] - 2026-12-17
 
 ### Added
