@@ -6,6 +6,12 @@
 
 - Fixed `pathIsWithin()` and `relativePathWithinRoot()` treating a child whose name starts with two dots, such as `..cache`, as outside its root ([#14458](https://github.com/can1357/oh-my-pi/pull/14458) by [@andrebrait](https://github.com/andrebrait))
 
+## [19.8.1] - 2026-12-18
+
+### Fixed
+
+- Fixed `readBoundedBody` hanging on a stalled body when its abort signal was already aborted ([#23297](https://github.com/can1357/oh-my-pi/pull/23297) by [@brixtonpham](https://github.com/brixtonpham))
+
 ## [19.8.0] - 2026-12-17
 
 ### Changed
