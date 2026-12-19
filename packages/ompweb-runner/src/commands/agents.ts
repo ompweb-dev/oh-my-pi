@@ -4,7 +4,9 @@
  * Unsolicited frames omp sends:
  *   omp → host  {t:"subagent_lifecycle", payload}   a subagent started or settled (subscription "progress" or "events")
  *   omp → host  {t:"subagent_progress", payload}    a subagent's progress (subscription "progress" or "events")
- *   omp → host  {t:"subagent_event", payload}       one subagent session event (subscription "events")
+ *   omp → host  {t:"subagent_event", payload}       one subagent session event (subscription "events"); the inner
+ *                                                   event is slimmed to the activity-label fields and streaming-only
+ *                                                   types are rate-limited per child (see ../subagent-stream)
  *   omp → host  {t:"login_open_url", url, launchUrl?, instructions?}   open the provider's sign-in page
  *   omp → host  {t:"login_progress", message}       a login status line
  *   omp → host  {t:"login_input", id, prompt, placeholder?, secret}    ask the user for a value (secret: mask it)
@@ -34,6 +36,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/task";
 import type { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { getAgentDbPath, isEnoent, logger } from "@oh-my-pi/pi-utils";
+import { isNoisySubagentEventType, slimSubagentInnerEvent, SUBAGENT_NOISY_EVENT_INTERVAL_MS } from "../subagent-stream";
 import type { CommandContext, CommandTable, FrameTable } from "./types";
 
 const LOGIN_INPUT_TIMEOUT_MS = 600_000;
@@ -61,7 +64,7 @@ interface SubagentSnapshot {
 	parentToolCallId?: string;
 }
 
-function prune(keys: Set<string> | Map<string, string>): void {
+function prune(keys: { size: number; keys(): IterableIterator<string>; delete(key: string): boolean }): void {
 	for (const key of keys.keys()) {
 		if (keys.size <= MAX_RETAINED_SUBAGENTS) return;
 		keys.delete(key);
@@ -85,6 +88,8 @@ class Roster {
 	readonly #transcripts = new Map<string, string>();
 	/** Ids from a previous session: their late events must not reach the host. */
 	readonly #stale = new Set<string>();
+	/** When a streaming-only event last went to the host, per child id (see ../subagent-stream). */
+	readonly #noisySentAt = new Map<string, number>();
 	readonly #unsubscribe: Array<() => void>;
 	readonly #send: CommandContext["send"];
 	level: SubscriptionLevel = "off";
@@ -103,6 +108,7 @@ class Roster {
 
 	dispose(): void {
 		for (const unsubscribe of this.#unsubscribe) unsubscribe();
+		this.#noisySentAt.clear();
 	}
 
 	clear(): void {
@@ -113,6 +119,7 @@ class Roster {
 		prune(this.#stale);
 		this.#running.clear();
 		this.#transcripts.clear();
+		this.#noisySentAt.clear();
 	}
 
 	list(): SubagentSnapshot[] {
@@ -209,7 +216,22 @@ class Roster {
 	}
 
 	#event(payload: SubagentEventPayload): void {
-		if (this.level === "events" && !this.#stale.has(payload.id)) this.#send({ t: "subagent_event", payload });
+		if (this.level !== "events" || this.#stale.has(payload.id)) return;
+		if (isNoisySubagentEventType(payload.event.type)) {
+			// Dropped, not queued: the frame only ticks the child's revision, so the next one
+			// past the interval carries the same signal. The timestamp survives the child
+			// settling and level changes, so late frames cannot bypass the current interval.
+			const now = Date.now();
+			const last = this.#noisySentAt.get(payload.id);
+			if (last !== undefined && now - last < SUBAGENT_NOISY_EVENT_INTERVAL_MS) return;
+			this.#noisySentAt.delete(payload.id);
+			this.#noisySentAt.set(payload.id, now);
+			prune(this.#noisySentAt);
+		}
+		// The slimmed event is deliberately not an AgentSessionEvent: the host reads only the
+		// activity-label fields (see ../subagent-stream).
+		const event = slimSubagentInnerEvent(payload.event) as unknown as SubagentEventPayload["event"];
+		this.#send({ t: "subagent_event", payload: { ...payload, event } });
 	}
 }
 
