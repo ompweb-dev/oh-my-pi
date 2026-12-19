@@ -8,7 +8,6 @@ const GATEWAY_IMAGE_APIS: Readonly<Partial<Record<Api, true>>> = {
 	"openrouter-images": true,
 	"google-generative-ai": true,
 	"google-gemini-cli": true,
-	"factory-droid-agent": true,
 };
 
 /**

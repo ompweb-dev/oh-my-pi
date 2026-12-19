@@ -78,9 +78,16 @@ export async function transcriptionResponseError(
 			detail = parsed.detail;
 		} else if (parsed && typeof parsed === "object" && "error" in parsed) {
 			const error = parsed.error;
+			const topMessage =
+				"message" in parsed && typeof parsed.message === "string" && parsed.message.length > 0
+					? parsed.message
+					: undefined;
 			if (error && typeof error === "object") {
 				const envelope = error as { message?: unknown; code?: unknown; type?: unknown };
-				if (typeof envelope.message === "string") detail = envelope.message;
+				// A nested envelope without usable text falls back to a top-level message.
+				if (typeof envelope.message === "string" && envelope.message.length > 0) detail = envelope.message;
+				else if (topMessage !== undefined) detail = topMessage;
+				else if (typeof envelope.message === "string") detail = envelope.message;
 				if (typeof envelope.code === "string") code = envelope.code;
 				else if (typeof envelope.type === "string") code = envelope.type;
 			} else if (typeof error === "string") {
@@ -88,6 +95,15 @@ export async function transcriptionResponseError(
 				detail = error;
 				if ("code" in parsed && typeof parsed.code === "string") code = parsed.code;
 			}
+		} else if (
+			parsed &&
+			typeof parsed === "object" &&
+			"message" in parsed &&
+			typeof parsed.message === "string" &&
+			parsed.message.length > 0
+		) {
+			detail = parsed.message;
+			if ("code" in parsed && typeof parsed.code === "string") code = parsed.code;
 		}
 	} catch {}
 	return new TranscriptionApiError(
