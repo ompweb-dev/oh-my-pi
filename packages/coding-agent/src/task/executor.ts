@@ -10,7 +10,14 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import path from "node:path";
 import type { AgentEvent, AgentIdentity, AgentMessage, AgentTelemetryConfig } from "@oh-my-pi/pi-agent-core";
-import { AgentBusyError, extractIntent, recordHandoff, resolveTelemetry } from "@oh-my-pi/pi-agent-core";
+import {
+	AgentBusyError,
+	extractIntent,
+	recordHandoff,
+	resolveTelemetry,
+	telemetrySessionId,
+} from "@oh-my-pi/pi-agent-core";
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
 import type { Api, AssistantMessageEvent, Effort, Model, ServiceTierByFamily, ToolCall, Usage } from "@oh-my-pi/pi-ai";
 import { SERVICE_TIER_FAMILIES } from "@oh-my-pi/pi-ai/types";
 import { clampThinkingLevelForModel } from "@oh-my-pi/pi-catalog/model-thinking";
@@ -120,6 +127,7 @@ import {
 	AUTO_THINKING,
 	assertModelFitsTaskEffortCeiling,
 	assertModelSupportsEffortCeiling,
+	capEffortCeilingAtParent,
 	clampThinkingLevelToCeiling,
 	effortCeilingFor,
 	prewalkWouldBeNoop,
@@ -160,6 +168,7 @@ import { SubagentStopHook } from "./subagent-stop-hook";
 import { subprocessToolRegistry } from "./subprocess-tool-registry";
 import { recordStepsSent, type StepProgress, type StepReportRoute, sendStepReport } from "./steps";
 import type { WorkPoolYieldItem } from "./workpool-yield";
+import type { PromptCacheFanoutMember } from "./prompt-cache-fanout";
 import { MAX_YIELD_TOOL_ERRORS, remindUntilYield, supersedesYield, toolResultText } from "./yield-driver";
 import {
 	type AgentDefinition,
@@ -583,6 +592,12 @@ export interface ExecutorOptions {
 	 */
 	pinnedModel?: boolean;
 	thinkingLevel?: ConfiguredThinkingLevel;
+	/**
+	 * The spawning session's effective thinking level (its resolved level under `auto`). The child never thinks
+	 * harder: an effort caps every level it resolves to, and `off` spawns it with thinking off. Unset (a parent
+	 * model without an effort surface, or a user's `^model:level` tag) leaves the child uncapped.
+	 */
+	parentThinkingLevel?: ThinkingLevel;
 	/** Caller-requested coarse effort (`lo`/`med`/`hi`); maps onto the resolved model's supported thinking range and wins over {@link thinkingLevel}. */
 	effort?: TaskEffort;
 	/** Caller-requested exact level; replaces {@link effort} and, like it, wins over an explicit `:level` and {@link thinkingLevel}. */
@@ -764,6 +779,8 @@ export interface ExecutorOptions {
 	rootSessionId?: string;
 	/** Same-type siblings share a cache route without sharing conversation state. */
 	parentPromptCacheKey?: string;
+	/** This spawn's place among the subagents its parent starts together; its first request writes or awaits their shared head. */
+	promptCacheMember?: PromptCacheFanoutMember;
 	/**
 	 * Keep the finished subagent addressable in the registry for IRC/revival.
 	 * Defaults to true. Eval bridge agents are programmatic one-shot helpers and
@@ -5595,6 +5612,7 @@ interface SubagentLaunchInputs {
 	workPoolWorker: boolean;
 	resolveServiceTierByFamily?: CreateAgentSessionOptions["resolveServiceTierByFamily"];
 	onFirstChatDispatch?: () => void;
+	promptCacheMember?: PromptCacheFanoutMember;
 }
 
 /** Names of the child's explicitly supplied tools; they win over same-named MCP proxies on every rebind. */
@@ -5626,6 +5644,7 @@ function buildSubagentSessionOptions(
 		expectedAgentRef,
 		resolveServiceTierByFamily: launch?.resolveServiceTierByFamily,
 		onFirstChatDispatch: launch?.onFirstChatDispatch,
+		promptCacheMember: launch?.promptCacheMember,
 		workPoolWorker: launch?.workPoolWorker,
 		// A launch prompts its assignment only after setup; a revive's turns are its IRC wakes.
 		awaitingAssignment: launch !== undefined,
@@ -5856,6 +5875,8 @@ interface DispatchModelGuardInputs {
 	perCallModelGrants: PerCallModelGrants | undefined;
 	modelRegistry: ModelRegistry;
 	effortCeiling: ThinkingLevelCeiling | undefined;
+	/** Setting {@link effortCeiling} comes from (e.g. `task.maxActualEffort`), named when a dispatch model is refused for it. */
+	effortCeilingSetting?: string;
 }
 
 /**
@@ -5864,13 +5885,16 @@ interface DispatchModelGuardInputs {
  * would keep the run's scope — its monitor and the session it disposes on park — reachable.
  */
 function createDispatchModelGuard(inputs: DispatchModelGuardInputs): (model: Model) => void {
-	const { allowedProvider, perCallModelGrants, modelRegistry, effortCeiling } = inputs;
+	const { allowedProvider, perCallModelGrants, modelRegistry, effortCeiling, effortCeilingSetting } = inputs;
 	return model => {
 		if (allowedProvider !== undefined && model.provider !== allowedProvider) {
 			throw new Error("Offline mode: subagent dispatch must use the active parent provider.");
 		}
-		if (perCallModelGrants) {
-			assertPerCallModelApproved(model, perCallModelGrants, modelRegistry);
+		if (perCallModelGrants) assertPerCallModelApproved(model, perCallModelGrants, modelRegistry);
+		if (effortCeilingSetting !== undefined) {
+			const ceiling = effortCeilingFor(effortCeiling, model);
+			if (ceiling) assertModelSupportsEffortCeiling(model, ceiling, effortCeilingSetting);
+		} else if (perCallModelGrants) {
 			assertModelFitsTaskEffortCeiling(model, effortCeiling);
 		}
 	};
@@ -6472,6 +6496,10 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// effort back up past it. A per-call `model` is caller-chosen too, so its
 			// `:level` is held to the spawn's ceiling, and a model whose lowest effort is
 			// above it fails the spawn exactly as an effort hint does.
+			// `task.maxEffortByModel` lowers the ceiling per model, so the session keeps
+			// the resolver and re-derives it for whichever model a fallback lands on.
+			// The parent's effort caps the child on top of that ceiling; unlike it, a model whose floor is above the
+			// parent's effort runs at its floor instead of failing the spawn (see capEffortCeilingAtParent).
 			const actualEffort = options.actualEffort;
 			const ceilingSetting =
 				actualEffort !== undefined
@@ -6480,19 +6508,36 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 						? cfgTaskMaxEffort
 						: undefined;
 			const ceilingValue = ceilingSetting?.get(settings);
-			const spawnEffortCeiling: ThinkingLevelCeiling | undefined =
-				ceilingValue === undefined
+			const taskCeiling: ThinkingLevelCeiling | undefined =
+				ceilingSetting === undefined
 					? undefined
-					: ceilingModel => resolveEffortCeilingForModel(ceilingValue, ceilingModel);
+					: actualEffort !== undefined
+						? ceilingValue === undefined
+							? undefined
+							: ceilingModel => resolveEffortCeilingForModel(ceilingValue, ceilingModel)
+						: taskEffortCeiling(settings);
+			const parentThinking = options.parentThinkingLevel;
+			const parentEffort =
+				parentThinking === ThinkingLevel.Off || parentThinking === ThinkingLevel.Inherit
+					? undefined
+					: parentThinking;
+			const spawnEffortCeiling = parentEffort ? capEffortCeilingAtParent(taskCeiling, parentEffort) : taskCeiling;
 			// An unresolved model (settled later by createAgentSession) is not clamped here:
 			// the "*" entry would wrongly cap it, so the session clamps to its own entry.
-			const modelEffortCeiling = model ? spawnEffortCeiling?.(model) : undefined;
-			if (model && modelEffortCeiling)
-				assertModelSupportsEffortCeiling(model, modelEffortCeiling, ceilingSetting?.id);
+			const modelEffortCeiling = model ? effortCeilingFor(spawnEffortCeiling, model) : undefined;
+			const taskCeilingForModel = model ? effortCeilingFor(taskCeiling, model) : undefined;
+			if (model && taskCeilingForModel)
+				assertModelSupportsEffortCeiling(model, taskCeilingForModel, ceilingSetting?.id);
+			// A per-call `model`'s explicit `:level` comes from the same caller as
+			// `effort` and is the more precise of the two, so it wins over the coarse
+			// hint; `:auto` names no level and leaves the hint in charge. An exact
+			// `actualEffort` sits one step above both.
+			const perCallLevel =
+				options.callerSelectedModel && explicitThinkingLevel && resolvedThinkingLevel !== AUTO_THINKING;
 			const effortLevel =
 				actualEffort !== undefined
 					? clampThinkingLevelToCeiling(model, clampThinkingLevelForModel(model, actualEffort), modelEffortCeiling)
-					: options.effort !== undefined
+					: options.effort !== undefined && !perCallLevel
 						? resolveTaskEffortLevel(model, options.effort, modelEffortCeiling)
 						: undefined;
 			const explicitLevel =
@@ -6508,11 +6553,14 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 						? formatModelSelectorValue(progress.resolvedModelIdentity, displayLevel)
 						: progress.resolvedModelIdentity;
 			}
-			// Precedence: caller `actualEffort` > caller `effort` > explicit `:level`
-			// suffix on the resolved model pattern > agent-definition default (e.g.
-			// task's `auto`) > pattern-derived level.
+			// Precedence: a parent thinking `off` > caller `actualEffort` > per-call `:level` >
+			// caller `effort` > explicit `:level` suffix on the resolved model pattern >
+			// agent-definition default (e.g. task's `auto`) > pattern-derived level. The
+			// session clamps whichever wins to `spawnEffortCeiling`.
 			const effectiveThinkingLevel =
-				effortLevel ?? (explicitThinkingLevel ? explicitLevel : (thinkingLevel ?? resolvedThinkingLevel));
+				parentThinking === ThinkingLevel.Off
+					? ThinkingLevel.Off
+					: (effortLevel ?? (explicitThinkingLevel ? explicitLevel : (thinkingLevel ?? resolvedThinkingLevel)));
 			resolvedAt = performance.now();
 			const effectiveCwd = worktree ?? cwd;
 			// This launch is a fresh spawn (it passes `expectedAgentRef: null`). Before the transcript opens (opening
@@ -6560,8 +6608,10 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 							...options.parentTelemetry,
 							agent: subagentAgentIdentity,
 							// Clear parent's conversationId; the child loop falls back to
-							// its own AgentLoopConfig.sessionId.
+							// its own AgentLoopConfig.sessionId. The trace-wide session
+							// stays the parent's live session (the host sets it), else the root's.
 							conversationId: undefined,
+							sessionId: telemetrySessionId(options.parentTelemetry, options.rootSessionId),
 						}
 					: undefined;
 
@@ -6697,18 +6747,13 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					thinkingLevel: effectiveThinkingLevel,
 					...(perCallModelGrants || allowedProvider !== undefined
 						? {
-								assertDispatchModel: (dispatchModel: Model) => {
-									if (allowedProvider !== undefined && dispatchModel.provider !== allowedProvider) {
-										throw new Error("Offline mode: subagent dispatch must use the active parent provider.");
-									}
-									if (perCallModelGrants) {
-										assertPerCallModelApproved(dispatchModel, perCallModelGrants, modelRegistry);
-									}
-									const dispatchCeiling = spawnEffortCeiling?.(dispatchModel);
-									if (dispatchCeiling) {
-										assertModelSupportsEffortCeiling(dispatchModel, dispatchCeiling, ceilingSetting?.id);
-									}
-								},
+								assertDispatchModel: createDispatchModelGuard({
+									allowedProvider,
+									perCallModelGrants,
+									modelRegistry,
+									effortCeiling: taskCeiling,
+									effortCeilingSetting: ceilingSetting?.id,
+								}),
 								...(perCallModelGrants ? { disableModelFallback: true } : {}),
 								disableServerSideFallback: true,
 							}
@@ -6822,6 +6867,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 						onFirstChatDispatch: () => {
 							firstChatDispatchAt ??= performance.now();
 						},
+						promptCacheMember: options.promptCacheMember,
 					}),
 				);
 				({ session, modelFallbackMessage } = await awaitAbortable(sessionPromise));
@@ -6973,7 +7019,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 						}
 					: {}),
 				// An `effort` hint's ceiling must survive a cold revive; a per-call worker's revival applies its own.
-				...(spawnEffortCeiling !== undefined && !perCallModelGrants ? { taskEffortCeiling: true } : {}),
+				...(taskCeiling !== undefined && !perCallModelGrants ? { taskEffortCeiling: true } : {}),
+				...(parentEffort !== undefined ? { parentEffortCeiling: parentEffort } : {}),
 				// Deferred model resolution installs this role inside createAgentSession,
 				// so read it back from the settings both install paths write.
 				retryFallback: getRetryFallbackRole(subagentSettings, subagentRetryFallbackRole(id)),

@@ -8,6 +8,7 @@ import type { Model } from "@oh-my-pi/pi-ai";
 import {
 	assertModelFitsTaskEffortCeiling,
 	assertModelSupportsEffortCeiling,
+	capEffortCeilingAtParent,
 	type ThinkingLevelCeiling,
 } from "../thinking/levels";
 import type { ModelRegistry } from "../config/model-registry";
@@ -513,6 +514,19 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 			})
 		: undefined;
 	const mcpProxyTools = mcpFollower?.proxyTools() ?? [];
+	// A spawn whose `effort` hint was held to task.maxEffort / task.maxEffortByModel, and a per-call worker, keep the
+	// live ceiling, so a later level change or retry fallback stops there as before the revive; the parent's effort
+	// caps it again on top. An `actualEffort` spawn's ceiling instead comes from task.maxActualEffort. Older files
+	// carry neither mark.
+	const taskCeiling: ThinkingLevelCeiling | undefined =
+		init.actualEffort !== undefined
+			? effortCeiling
+			: init.taskEffortCeiling || assertApprovedModel
+				? taskEffortCeiling(spec.settings)
+				: undefined;
+	const thinkingLevelCeiling = init.parentEffortCeiling
+		? capEffortCeilingAtParent(taskCeiling, init.parentEffortCeiling)
+		: taskCeiling;
 
 	let session: AgentSession;
 	try {
@@ -550,15 +564,15 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 			parentAgentId: ref.parentId,
 			rootSessionId: spec.rootSessionId,
 			oauthAccountPools,
-			// A spawn whose `effort` hint was held to task.maxEffort / task.maxEffortByModel keeps the live ceiling,
-			// so a later level change or retry fallback stops there, as before the revive. Older files carry no mark.
-			...(init.taskEffortCeiling ? { thinkingLevelCeiling: taskEffortCeiling(spec.settings) } : {}),
+			// The live ceiling the spawn ran under (its task ceiling, capped again at the parent's
+			// effort), so a later level change or retry fallback stops there, as before the revive.
+			...(thinkingLevelCeiling !== undefined
+				? { thinkingLevelCeiling, thinkingLevelCeilingSetting: ceilingSetting.id }
+				: {}),
 			// A per-call model is held to the operator's current grants, not the transcript's,
 			// never switches models, and keeps the live per-model effort ceiling the spawn ran under.
 			...(assertApprovedModel
 				? {
-						thinkingLevelCeiling: effortCeiling,
-						thinkingLevelCeilingSetting: ceilingSetting.id,
 						disableModelFallback: true,
 						disableServerSideFallback: true,
 						assertDispatchModel: (model: Model) => {
@@ -634,7 +648,12 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 	// as its spawn does, instead of sending its first request above task.maxEffort / task.maxEffortByModel.
 	if (init.taskEffortCeiling && session.model) {
 		try {
-			assertModelFitsTaskEffortCeiling(session.model, taskEffortCeiling(spec.settings));
+			if (init.actualEffort !== undefined) {
+				const ceiling = effortCeiling(session.model);
+				if (ceiling) assertModelSupportsEffortCeiling(session.model, ceiling, ceilingSetting.id);
+			} else {
+				assertModelFitsTaskEffortCeiling(session.model, taskCeiling);
+			}
 		} catch (error) {
 			mcpFollower?.dispose();
 			await session.dispose();

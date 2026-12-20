@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
-import path from "node:path";
+import * as path from "node:path";
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
 import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
@@ -87,6 +88,8 @@ interface SessionOptions {
 	agentServiceTierOverrides?: Record<string, string>;
 	agentCompactionThresholdOverrides?: Record<string, AgentCompactionThresholdOverride>;
 	sessionAgents?: readonly AgentDefinition[];
+	/** The parent's effective thinking level, which caps its subagents. */
+	thinkingLevel?: ThinkingLevel;
 }
 
 function session(options: SessionOptions = {}): ToolSession {
@@ -115,6 +118,7 @@ function session(options: SessionOptions = {}): ToolSession {
 		getSessionFile: () => null,
 		getSessionSpawns: () => "*",
 		getSessionAgents: () => options.sessionAgents ?? [],
+		getThinkingLevel: () => options.thinkingLevel,
 		getPlanModeState: () => (options.planMode ? { enabled: true } : undefined),
 	} as unknown as ToolSession;
 }
@@ -447,6 +451,33 @@ describe("structured subagent policy", () => {
 			request({ session: session({ agentServiceTierOverrides: { Scout: "priority" } }), agent: "scout" }),
 		);
 		expect(differentCase.serviceTierOverride).toBeUndefined();
+	});
+
+	it("forwards parent-authorized model agents and exempts a level-tagged one from effort hints and the parent's effort", async () => {
+		mockDiscovery();
+		const inheritedAgent: AgentDefinition = { ...AGENT, name: "m1", model: ["b/y:high"], thinkingLevel: Effort.High };
+		const levelless: AgentDefinition = { ...AGENT, name: "m2", model: ["b/y"], thinkingLevel: "auto" };
+		const parent = session({ sessionAgents: [inheritedAgent, levelless], thinkingLevel: ThinkingLevel.Low });
+		const dispatched: executorModule.ExecutorOptions[] = [];
+		vi.spyOn(executorModule, "runSubprocess").mockImplementation(async options => {
+			dispatched.push(options);
+			return result();
+		});
+		const first = await runStructuredSubagent(
+			request({ session: parent, agent: "m1", effort: "hi", retainArtifacts: true }),
+		);
+		await fs.rm(first.artifactsDir, { recursive: true, force: true });
+		const second = await runStructuredSubagent(request({ session: parent, agent: "m2", retainArtifacts: true }));
+		await fs.rm(second.artifactsDir, { recursive: true, force: true });
+
+		expect(dispatched[0]).toMatchObject({
+			inheritedSessionAgents: [inheritedAgent, levelless],
+			thinkingLevel: Effort.High,
+		});
+		expect(dispatched[0]?.effort).toBeUndefined();
+		expect(dispatched[0]?.parentThinkingLevel).toBeUndefined();
+		// A tag without a level picks only the model: the parent's effort still caps it.
+		expect(dispatched[1]?.parentThinkingLevel).toBe(ThinkingLevel.Low);
 	});
 
 	it("resolves only the exact case-sensitive compaction threshold override into the policy", async () => {

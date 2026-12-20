@@ -4,8 +4,8 @@ import type {
 	CompactionEntry as CoreCompactionEntry,
 } from "@oh-my-pi/pi-agent-core/compaction/entries";
 import type { IdleCompactionInfo } from "@oh-my-pi/pi-agent-core/compaction/idle";
+import type { Effort } from "@oh-my-pi/pi-catalog/effort";
 import type {
-	Effort,
 	ImageContent,
 	MessageAttribution,
 	ServiceTierByFamily,
@@ -499,6 +499,11 @@ export interface PersistedSessionInit {
 	taskEffortCeiling?: boolean;
 	/** The spawn's caller `actualEffort`; cold revival then re-applies `task.maxActualEffort` instead of `task.maxEffort`. */
 	actualEffort?: Effort;
+	/**
+	 * The spawning session's effective effort, which capped this subagent's thinking; cold revival caps it there
+	 * again. Absent when the parent thought `off` or had no effort surface, and on older files.
+	 */
+	parentEffortCeiling?: Effort;
 	/** Subagent's `subagent:<id>` retry fallback role as installed at spawn; cold revival reinstalls it. Absent when none was installed or on older files. */
 	retryFallback?: RetryFallbackRole;
 	/** Whether the agent definition is read-only, allowing an exact zero-LoC attribution. */
