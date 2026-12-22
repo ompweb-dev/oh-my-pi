@@ -198,6 +198,15 @@ function thinkingLoopErrorStream(model: Model<Api>): AssistantMessageEventStream
 	return stream;
 }
 
+/** A text stream that starts emitting only once `gate` resolves. */
+function gatedTextStream(model: Model<Api>, gate: Promise<void>, text: string): AssistantMessageEventStream {
+	const stream = new AssistantMessageEventStream();
+	void gate.then(async () => {
+		for await (const event of textStream(model, text)) stream.push(event);
+	});
+	return stream;
+}
+
 function untilEvent(session: AgentSession, match: (event: AgentSessionEvent) => boolean): Promise<void> {
 	const { promise, resolve } = Promise.withResolvers<void>();
 	session.subscribe(event => {
