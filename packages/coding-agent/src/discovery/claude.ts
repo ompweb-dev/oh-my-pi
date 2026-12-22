@@ -24,7 +24,14 @@ import type { LoadContext, LoadResult } from "../capability/types";
 import { resolveClaudePaths } from "../config/claude-paths";
 import { settings } from "../config/settings";
 import { cfgCommandsEnableClaudeProject } from "../extensibility/settings";
-import { calculateDepth, createSourceMeta, expandEnvVarsDeep, loadFilesFromDir, scanSkillsFromDir } from "./helpers";
+import {
+	calculateDepth,
+	createSourceMeta,
+	expandEnvVarsDeep,
+	getProjectWalkDirs,
+	loadFilesFromDir,
+	scanSkillsFromDir,
+} from "./helpers";
 
 const PROVIDER_ID = "claude";
 const DISPLAY_NAME = "Claude Code";
@@ -128,23 +135,9 @@ async function loadSettings(ctx: LoadContext): Promise<LoadResult<Settings>> {
 async function loadSkills(ctx: LoadContext): Promise<LoadResult<Skill>> {
 	// Walk up from cwd finding .claude/skills/ in ancestors. Skip $HOME:
 	// `~/.claude` is Claude Code's user config, not a project directory.
-	const projectScans: Promise<LoadResult<Skill>>[] = [];
-	let current = ctx.cwd;
-	while (true) {
-		if (current !== ctx.home) {
-			projectScans.push(
-				scanSkillsFromDir(ctx, {
-					dir: path.join(current, CONFIG_DIR, "skills"),
-					providerId: PROVIDER_ID,
-					level: "project",
-				}),
-			);
-		}
-		if (current === (ctx.repoRoot ?? ctx.home)) break;
-		const parent = path.dirname(current);
-		if (parent === current) break; // filesystem root
-		current = parent;
-	}
+	const projectScans = getProjectWalkDirs(ctx).map(dir =>
+		scanSkillsFromDir(ctx, { dir: path.join(dir, CONFIG_DIR, "skills"), providerId: PROVIDER_ID, level: "project" }),
+	);
 
 	// User-level skills come last so a project skill of the same name is
 	// admitted first and keeps the bare name. Admission itself is gated by

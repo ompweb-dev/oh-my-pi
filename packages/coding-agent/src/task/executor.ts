@@ -210,6 +210,7 @@ import {
 	cfgTaskMaxRecursionDepth,
 	cfgTaskAgentAdvisor,
 	cfgTaskAgentAccountPools,
+	cfgTaskCapEffortAtParent,
 	cfgTaskEnableLsp,
 	cfgTaskPendingJobs,
 	type TaskPendingJobs,
@@ -2113,6 +2114,9 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		if (budgetStopRequested) {
 			return `Soft request budget exceeded (${progress.requests} requests; budget ${softRequestBudget})`;
 		}
+		// No abort was requested: the turn ended aborted on its own (e.g. a provider
+		// that stopped without an errorMessage), so nobody here can name a cause.
+		if (abortReason === undefined) return "Aborted with no reported cause";
 		return resolveSignalAbortReason();
 	};
 	const PROGRESS_COALESCE_MS = 150;
@@ -3784,8 +3788,8 @@ async function driveSessionToResult(
 						// A real caller signal or the wall-clock timer carries a precise
 						// reason (signal.reason / "runtime limit exceeded"). An internal
 						// turn abort does NOT — prefer the assistant message's own
-						// errorMessage ("Request was aborted" or a specific stream error)
-						// over the misleading "Cancelled by caller".
+						// errorMessage ("Request was aborted" or a specific stream error),
+						// falling back to an unknown cause when it is blank.
 						abortReasonText ??= monitor.hasExplicitAbortReason()
 							? monitor.resolveAbortReasonText()
 							: lastAssistant.errorMessage?.trim() || monitor.resolveAbortReasonText();
@@ -6516,7 +6520,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 							? undefined
 							: ceilingModel => resolveEffortCeilingForModel(ceilingValue, ceilingModel)
 						: taskEffortCeiling(settings);
-			const parentThinking = options.parentThinkingLevel;
+			const parentThinking = cfgTaskCapEffortAtParent.get(settings) ? options.parentThinkingLevel : undefined;
 			const parentEffort =
 				parentThinking === ThinkingLevel.Off || parentThinking === ThinkingLevel.Inherit
 					? undefined

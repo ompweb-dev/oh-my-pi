@@ -6,6 +6,12 @@
 
 - Fixed `pathIsWithin()` and `relativePathWithinRoot()` treating a child whose name starts with two dots, such as `..cache`, as outside its root ([#14458](https://github.com/can1357/oh-my-pi/pull/14458) by [@andrebrait](https://github.com/andrebrait))
 
+## [19.8.7] - 2026-12-21
+
+### Added
+
+- Added `prompt.blocks(source)` to list the names of all `{% block %}` and `{% slot %}` anchors declared in a template.
+
 ## [19.8.3] - 2026-12-19
 
 ### Added

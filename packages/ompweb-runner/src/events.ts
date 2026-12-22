@@ -30,6 +30,7 @@ import { toWireEvent, type WireSessionEvent } from "@oh-my-pi/pi-coding-agent/se
 import { buildAvailableSlashCommands } from "@oh-my-pi/pi-coding-agent/slash-commands/available-commands";
 import type { CommandContext, CommandTable } from "./commands/types";
 import { onClientQueueChange, stampClientMessageId } from "./correlation";
+import { isHeadless } from "./headless";
 import { scheduledPromptInfo } from "./usage-reset";
 
 type MessageUpdates = "full" | "delta";
@@ -183,7 +184,10 @@ export function subscribeHostEvents(session: AgentSession, send: CommandContext[
 	const forwarder = new SessionEventForwarder(event);
 	const settle = new RpcSessionSettleWatcher(session, event, () => scheduledTurns.get(session)?.() ?? false);
 	const emitCommands = async () => {
-		event({ type: "available_commands_update", commands: await buildAvailableSlashCommands(session) });
+		event({
+			type: "available_commands_update",
+			commands: await buildAvailableSlashCommands(session, { plan: !isHeadless(), loop: true, goal: true }),
+		});
 	};
 	const emitScheduledPrompts = () =>
 		event({ type: "scheduled_prompts_update", prompts: scheduledPromptInfo(session) });

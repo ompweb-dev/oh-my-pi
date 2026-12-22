@@ -38,6 +38,7 @@ import type { LivePhase } from "../view-model/apps/live-visualizer";
 import type { RpcMessagesPage } from "./rpc-messages";
 import type { GoalModeState } from "../../goals/state";
 import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
+import type { RpcLoopState } from "./rpc-loop";
 import type { BtwHistoryRecord } from "../../session/btw-history";
 
 export type {
@@ -291,6 +292,8 @@ export interface RpcSessionState {
 	goal: GoalModeState | null;
 	/** Current skill-resolution details; absent when connected to an older server. */
 	skillDiagnostics?: SkillDiagnosticsSnapshot;
+	/** Current loop-mode state; `null` when loop mode is off. */
+	loop: RpcLoopState | null;
 }
 
 export interface RpcAvailableSlashCommand {
@@ -415,7 +418,18 @@ export interface RpcDictationEndFrame {
 	error?: string;
 }
 
-export type RpcDictationFrame = RpcDictationStateFrame | RpcDictationTranscriptFrame | RpcDictationEndFrame;
+/** Microphone loudness (RMS, 0–1) while recording, at most every 100 ms; never sent after recording ends. */
+export interface RpcDictationLevelsFrame {
+	type: "dictation_levels";
+	captureId: string;
+	level: number;
+}
+
+export type RpcDictationFrame =
+	| RpcDictationStateFrame
+	| RpcDictationTranscriptFrame
+	| RpcDictationLevelsFrame
+	| RpcDictationEndFrame;
 
 /** `open_session` result: `resumed` is false when a fresh session was started in the directory. */
 export interface RpcOpenSessionResult {
@@ -822,6 +836,12 @@ export interface RpcBtwDeltaFrame {
 	type: "btw_delta";
 	recordId: string;
 	delta: string;
+}
+
+/** Loop mode changed; `null` once it ended. */
+export interface RpcLoopUpdatedFrame {
+	type: "loop_updated";
+	loop: RpcLoopState | null;
 }
 
 /** Full record snapshot on every lifecycle change: started, complete, cancelled, error. */

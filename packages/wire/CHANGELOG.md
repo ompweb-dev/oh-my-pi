@@ -6,6 +6,12 @@
 
 - Developer messages accept an optional `passiveToolContext` marker so hosts can recognize passive context emitted after a tool batch ([#13269](https://github.com/can1357/oh-my-pi/pull/13269) by [@andrebrait](https://github.com/andrebrait)).
 
+## [19.8.7] - 2026-12-21
+
+### Added
+
+- Added `TspMarkdownProps.links` so applications using Tern’s `links` feature can specify which URL schemes they handle themselves ([#23683](https://github.com/can1357/oh-my-pi/pull/23683) by [@materemias](https://github.com/materemias)).
+
 ## [19.8.0] - 2026-12-17
 
 ### Breaking Changes

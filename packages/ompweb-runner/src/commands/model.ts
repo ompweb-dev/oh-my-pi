@@ -8,6 +8,7 @@ import { parseConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/thinking
 import { calculateTokensPerSecond } from "@oh-my-pi/pi-coding-agent/utils/token-rate";
 import type { CommandTable, FrameTable } from "./types";
 import { queuedClientMessageIds, queuedMessageOrigins } from "../correlation";
+import { isHeadless } from "../headless";
 import { scheduledPromptInfo } from "../usage-reset";
 
 // shortcut: RPC's get_state first awaits its goal controller and counts a scheduled goal turn as unsettled;
@@ -150,7 +151,7 @@ export const modelCommands: CommandTable = {
 		return session.getSessionStats();
 	},
 	async get_available_commands({ session }) {
-		return { commands: await buildAvailableSlashCommands(session) };
+		return { commands: await buildAvailableSlashCommands(session, { plan: !isHeadless(), loop: true, goal: true }) };
 	},
 };
 

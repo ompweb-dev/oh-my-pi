@@ -8,9 +8,15 @@ import { writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
 import { getBundledModel, getBundledModels } from "@oh-my-pi/pi-catalog/models";
 import { resolveModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-models";
 import { DEFAULT_MODEL_PER_PROVIDER } from "@oh-my-pi/pi-catalog/provider-models/descriptors";
-import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
+import { type Args, parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
+import { applyModelPreset, defaultSessionModelPreset } from "@oh-my-pi/pi-coding-agent/config/model-presets";
 import { ModelRegistry, type ProviderConfigInput } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { getModelMatchPreferences, resolveModelScope } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import {
+	getModelMatchPreferences,
+	resolveModelScope,
+	type ScopedModel,
+} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { cfgEnabledModels, cfgModelPreset, cfgModelRoleStorage } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
 	buildSessionOptions as buildCliSessionOptions,
@@ -2122,6 +2128,15 @@ describe("createAgentSession deferred model pattern resolution", () => {
 			await session.switchSession(next, { onModelFallback: message => reported.push(message) });
 			expect(reported).toEqual([warning]);
 			expect(notices).toHaveLength(1);
+
+			// With no available replacement, session storage must not reuse or advertise the outgoing model.
+			cfgModelRoleStorage.override(session.settings, "session");
+			cfgEnabledModels.override(session.settings, ["missing-provider/missing-model"]);
+			await session.switchSession(await writeSavedModelSession("missing-provider/missing-model"), {
+				onModelFallback: message => reported.push(message),
+			});
+			expect(session.model).toBeUndefined();
+			expect(reported).toEqual([warning, "Could not restore model missing-provider/missing-model"]);
 		} finally {
 			await session.dispose();
 		}
@@ -2875,5 +2890,123 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		// silently escape the scope the user just asked for.
 		expect(cliOptions.model?.provider).toBe(scopedTarget.provider);
 		expect(cliOptions.model?.id).toBe(scopedTarget.id);
+	});
+
+	const SONNET = "anthropic/claude-sonnet-4-5";
+	const MISSING = "missing-provider/missing-model";
+	const modelKey = (model?: { provider: string; id: string }) => model && `${model.provider}/${model.id}`;
+	const scopeIds = (scope?: ReadonlyArray<{ model: { provider: string; id: string } }>) =>
+		scope?.map(scoped => modelKey(scoped.model));
+
+	function authedRegistry(providers: readonly string[]) {
+		const authStorage = createInMemoryAuthStorage();
+		authStoragesToClose.push(authStorage);
+		for (const provider of providers) authStorage.keys.setRuntime(provider, "test-key");
+		return { authStorage, modelRegistry: new ModelRegistry(authStorage, path.join(tempDir, "models.yml")) };
+	}
+
+	async function cliOptionsFor(parsed: Args, modelRegistry: ModelRegistry, settings: Settings, scoped: ScopedModel[]) {
+		vi.spyOn(process, "exit").mockImplementation(code => {
+			throw new Error(`buildSessionOptions unexpectedly exited with ${code}`);
+		});
+		return buildCliSessionOptions(parsed, scoped, SessionManager.inMemory(), modelRegistry, settings);
+	}
+
+	async function startCliSession(
+		cli: Awaited<ReturnType<typeof buildCliSessionOptions>>,
+		authStorage: AuthStorage,
+		modelRegistry: ModelRegistry,
+		settings: Settings,
+	) {
+		return createAgentSession({
+			...cli,
+			authStorage,
+			modelRegistry,
+			settings,
+			cwd: tempDir,
+			agentDir: tempDir,
+			disableExtensionDiscovery: true,
+			extensions: [],
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableMCP: false,
+			enableLsp: false,
+			skipPythonPreflight: true,
+			rules: [],
+			preloadedCustomToolPaths: [],
+			toolNames: ["read"],
+		});
+	}
+
+	test.each(["--models", "enabledModels"] as const)(
+		"honors %s at startup without pinning a settings-derived model and effort across /new",
+		async source => {
+			const { authStorage, modelRegistry } = authedRegistry(["openai", "anthropic"]);
+			const opus = "anthropic/claude-opus-4-5";
+			const explicit = source === "--models";
+			const settings = Settings.isolated({
+				modelRoleStorage: "session",
+				enabledModels: explicit ? [] : [SONNET, opus],
+				modelPresets: {
+					first: { modelRoles: { default: `${SONNET}:high` } },
+					next: { modelRoles: { default: `${opus}:low` } },
+				},
+			});
+			cfgModelPreset.set(settings, "first");
+			settings.setSessionModelPreset(defaultSessionModelPreset(settings));
+			const pinned = "openai/gpt-4o-mini";
+			const parsed = parseArgs(explicit ? ["--models", pinned] : []);
+			const scopedModels = await resolveScopedModels(parsed, modelRegistry, settings);
+			expect(scopeIds(scopedModels)).toEqual(explicit ? [pinned] : [SONNET, opus]);
+			const cli = await cliOptionsFor(parsed, modelRegistry, settings, scopedModels);
+			// An explicit CLI scope must not let the out-of-scope default escape it (#6694).
+			expect(modelKey(cli.model)).toBe(explicit ? pinned : SONNET);
+			const { session } = await startCliSession(cli, authStorage, modelRegistry, settings);
+			try {
+				expect(modelKey(session.model)).toBe(explicit ? pinned : SONNET);
+				if (!explicit) expect(session.thinkingLevel).toBe(Effort.High);
+
+				cfgModelPreset.set(settings, "next");
+				expect(await session.newSession()).toBe(true);
+				expect(modelKey(session.model)).toBe(explicit ? pinned : opus);
+				if (explicit) return;
+				expect(session.thinkingLevel).toBe(Effort.Low);
+
+				cfgEnabledModels.override(settings, [MISSING]);
+				expect(await session.newSession()).toBe(true);
+				expect(session.model).toBeUndefined();
+			} finally {
+				await session.dispose();
+			}
+		},
+	);
+
+	test.each([
+		{ flags: ["--model", `${SONNET}:low`], thinking: Effort.Low },
+		// No default role: like startup, a fresh transcript takes the scope's first entry at its own level.
+		{ flags: ["--models", `${SONNET}:low,openai/gpt-4o-mini`], thinking: Effort.Low },
+	])("with session storage, /new after a preset switch starts on the launch selection again: $flags", async row => {
+		const { authStorage, modelRegistry } = authedRegistry(["openai", "anthropic"]);
+		const settings = Settings.isolated({
+			modelRoleStorage: "session",
+			modelPresets: { next: { modelRoles: { default: "openai/gpt-4o-mini" } } },
+		});
+		const parsed = parseArgs([...row.flags]);
+		const scopedModels = await resolveScopedModels(parsed, modelRegistry, settings);
+		const cli = await cliOptionsFor(parsed, modelRegistry, settings, scopedModels);
+		const { session } = await startCliSession(cli, authStorage, modelRegistry, settings);
+		try {
+			expect(modelKey(session.model)).toBe(SONNET);
+
+			expect((await applyModelPreset(settings, session, "next")).kind).toBe("switched");
+			expect(modelKey(session.model)).toBe("openai/gpt-4o-mini");
+			expect(await session.newSession()).toBe(true);
+			expect(modelKey(session.model)).toBe(SONNET);
+			expect(session.thinkingLevel).toBe(row.thinking);
+		} finally {
+			await session.dispose();
+		}
 	});
 });

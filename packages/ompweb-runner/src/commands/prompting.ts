@@ -25,6 +25,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import { type ClientMessageClaim, claimClientMessage, submitCorrelated } from "../correlation";
 import { checkSettled, scheduledTurnProbe } from "../events";
 import { GOAL_OPS, GoalController } from "../goal";
+import { isHeadless } from "../headless";
 import { PromptResults, type PromptTicket, reportPromptResult } from "../prompt-results";
 import type { CommandContext, CommandTable, FrameTable } from "./types";
 
@@ -283,7 +284,10 @@ function dispatchInput(ctx: CommandContext, input: UserInput): Promise<InputOutc
 async function runBuiltin(ctx: CommandContext, state: Prompting, text: string) {
 	const { session, send } = ctx;
 	const refreshCommands = async () => {
-		send({ t: "available_commands_update", commands: await buildAvailableSlashCommands(session) });
+		send({
+			t: "available_commands_update",
+			commands: await buildAvailableSlashCommands(session, { plan: !isHeadless(), loop: true, goal: true }),
+		});
 	};
 	const abort = new AbortController();
 	state.builtinAborts.add(abort);

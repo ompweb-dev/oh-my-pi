@@ -59,6 +59,7 @@ import type { ToolCommandState } from "../tools/tool-commands";
 import type { CodexAutoRedeemCoordinator } from "./codex-auto-reset";
 import type { PersistentThinking } from "./persistent-thinking";
 import type { SettingsGatedToolDelta, SkillVisibilitySnapshot, SystemPromptRebuilder } from "./session-tools";
+import type { ModelInstruction } from "./model-instructions";
 import type { AdvisorToolFactory } from "./session-advisors";
 import type { CostGateApi } from "./cost-gate";
 import type { SessionManager } from "./session-manager";
@@ -247,6 +248,12 @@ export interface AgentSessionConfig {
 	scopedModelsFromSettings?: boolean;
 	/** Initial session thinking selector. */
 	thinkingLevel?: ConfiguredThinkingLevel;
+	/** `--model` (or an SDK `model`/`modelPattern`): the model a fresh transcript starts on with `modelRoleStorage: session`. */
+	launchModel?: Model;
+	/** `--preset`: the preset a fresh transcript starts on with `modelRoleStorage: session`, over `modelPreset`. */
+	launchModelPreset?: string;
+	/** `--thinking` (or an SDK `thinkingLevel`): the selector a fresh transcript starts at with `modelRoleStorage: session`. */
+	launchThinkingLevel?: ConfiguredThinkingLevel;
 	/** Hard per-model ceiling on the session's thinking effort (e.g. a task spawn's `task.maxEffort` entry); every later change, including retry-fallback recovery, is re-clamped to the active model's ceiling. */
 	thinkingLevelCeiling?: ThinkingLevelCeiling;
 	/** Setting {@link thinkingLevelCeiling} comes from (e.g. `task.maxActualEffort`), named when a model switch is refused for it. */
@@ -414,6 +421,8 @@ export interface AgentSessionConfig {
 	convertToLlm?: (messages: AgentMessage[], model: Model | undefined) => Message[] | Promise<Message[]>;
 	/** System prompt builder that can consider tool availability. */
 	rebuildSystemPrompt?: SystemPromptRebuilder;
+	/** `model-instructions/*.md` text the prompt carries while `model` is active. */
+	modelInstructions?: (model: Model) => readonly ModelInstruction[];
 	/** Sources of the initial base prompt, as returned by `buildSystemPrompt`. */
 	systemPromptSources?: SystemPromptSources;
 	/** Tools mounted as bash commands, for `/tools` display. */
@@ -527,6 +536,11 @@ export interface PromptOptions {
 	richText?: readonly RichTextPart[];
 	/** Original submission time when the host has already displayed the prompt. */
 	submittedAt?: number;
+	/**
+	 * What the user typed when the caller already rewrote it (e.g. a builtin `/goal` that returned its
+	 * objective). Queued-message removal and promotion match it (default: `text`).
+	 */
+	typedText?: string;
 	/** Whether to expand file-based prompt templates (default: true). */
 	expandPromptTemplates?: boolean;
 	/**
@@ -571,6 +585,12 @@ export interface PromptOptions {
 	 * failed before admission still only settles through the returned promise.
 	 */
 	onPromptAdmitted?: () => void;
+	/**
+	 * Called synchronously, just before {@link onPromptAdmitted}, when this prompt reaches the agent: it starts
+	 * its own turn or is pushed onto a steer/follow-up/aside queue. Unlike {@link onPromptAdmitted}, never called
+	 * for a prompt that an extension, custom or subagent command handles locally.
+	 */
+	onPromptReachedAgent?: () => void;
 	/**
 	 * Called synchronously as the session's turn gate admits this prompt's own turn, right before the agent claims
 	 * it: never for a prompt that queues into a running turn, is handed back, dropped, or fails in setup. A caller

@@ -497,8 +497,8 @@ Read the probe file.`,
 			if (!options) throw new Error("Expected nested session options");
 			const created = await createAgentSession(options);
 			const id = options.agentId ?? "Main";
-			const model = models.find(candidate => candidate.id === created.session.agent.state.model.id);
-			if (!model) throw new Error(`No scripted model for ${created.session.agent.state.model.id}`);
+			const model = models.find(candidate => candidate.id === created.session.agent.requireModel().id);
+			if (!model) throw new Error(`No scripted model for ${created.session.agent.requireModel().id}`);
 			created.session.agent.streamFn = model.stream;
 			const read = created.session.agent.state.tools.find(tool => tool.name === "read");
 			if (!read) throw new Error(`Expected read tool for ${id}`);
