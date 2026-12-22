@@ -8355,6 +8355,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		return this.#btwController.handleInject();
 	}
 
+	handleBtwTabKey(): boolean {
+		return this.#btwController.handleTabKey();
+	}
+
 	handleBtwFoldKey(): boolean {
 		return this.#btwController.handleFoldKey();
 	}

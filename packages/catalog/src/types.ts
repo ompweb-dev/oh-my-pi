@@ -56,6 +56,7 @@ export const RUNNER_APIS = [
 	"workers-ai-systemone",
 	"liquid-systemone",
 	"nace-systemone",
+	"ollama-systemone",
 	"subq-systemone",
 	"stencil-systemone",
 	"openai-images",
@@ -80,6 +81,7 @@ export const RUNNER_API_KINDS: Record<Exclude<(typeof RUNNER_APIS)[number], "loc
 	"workers-ai-systemone": "judge",
 	"liquid-systemone": "judge",
 	"nace-systemone": "judge",
+	"ollama-systemone": "judge",
 	"subq-systemone": "judge",
 	"stencil-systemone": "judge",
 	"openai-images": "image",
@@ -694,6 +696,8 @@ export interface OpenAICompat {
 	clampOutputToModelMax?: boolean;
 	/** Strip image inputs before encoding (text-only serving of a multimodal id). */
 	stripImageInput?: boolean;
+	/** Server-side router: the response `model` names the model that served the turn. Default: false. */
+	modelRouter?: boolean;
 }
 
 /**
@@ -1250,9 +1254,12 @@ export type ResolvedOpenAICompat = ResolvedOpenAISharedCompat &
 			| "supportsSteering"
 			| "uncachedInstructions"
 			| "stripImageInput"
+			| "modelRouter"
 			| "whenThinking"
 		>
 	> & {
+		/** Present when true (`model-router #true`); unset for non-router models to keep bundled rows unchanged. */
+		modelRouter?: boolean;
 		vercelGatewayRouting?: OpenAICompat["vercelGatewayRouting"];
 		extraBody?: OpenAICompat["extraBody"];
 		cacheControlFormat?: OpenAICompat["cacheControlFormat"];
