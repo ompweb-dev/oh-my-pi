@@ -6,10 +6,12 @@
 
 import * as path from "node:path";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { APP_NAME, getPluginsNodeModules, getProjectDir } from "@oh-my-pi/pi-utils";
+import { APP_NAME, getPluginsNodeModules, getProjectDir, postmortem } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
+import { Settings } from "../config/settings";
 import { resolveOrDefaultProjectRegistryPath } from "../discovery/helpers";
 import { PluginManager, parseSettingValue, validateSetting } from "../extensibility/plugins";
+import { cfgPluginsDoctorLoadExtensions } from "../extensibility/settings";
 import { setInstalledPluginEnabled } from "../extensibility/plugins/toggle";
 import {
 	getInstalledPluginsRegistryPath,
@@ -50,6 +52,7 @@ export interface PluginCommandArgs {
 		model?: string;
 		yes?: boolean;
 		apply?: boolean;
+		loadExtensions?: boolean;
 		force?: boolean;
 		dryRun?: boolean;
 		local?: boolean;
@@ -112,6 +115,8 @@ export function parsePluginArgs(args: string[]): PluginCommandArgs | undefined {
 			result.flags.json = true;
 		} else if (arg === "--fix") {
 			result.flags.fix = true;
+		} else if (arg === "--load-extensions") {
+			result.flags.loadExtensions = true;
 		} else if (arg === "--analyze") {
 			result.flags.analyze = true;
 		} else if (arg === "--yes") {
@@ -892,10 +897,14 @@ async function handleDoctor(
 	}
 
 	if (flags.fix) refuseDryRun(flags, "doctor --fix");
-	const checks = await manager.doctor({ fix: flags.fix });
+	const settings = await Settings.loadReadOnly({ cwd: getProjectDir() });
+	const loadExtensions = flags.loadExtensions === true || cfgPluginsDoctorLoadExtensions.get(settings);
+	const checks = await manager.doctor({ fix: flags.fix, loadExtensions });
 
 	if (flags.json) {
 		console.log(JSON.stringify(checks, null, 2));
+		// Loading plugin extensions may leave timers or sockets open.
+		if (loadExtensions) await postmortem.quit(0);
 		return;
 	}
 
@@ -933,6 +942,8 @@ async function handleDoctor(
 		}
 		process.exit(1);
 	}
+	// Loading plugin extensions may leave timers or sockets open.
+	if (loadExtensions) await postmortem.quit(0);
 }
 
 async function handleFeatures(
@@ -1320,6 +1331,7 @@ ${chalk.bold("Config Subcommands:")}
 ${chalk.bold("Options:")}
   --json           Output as JSON
   --fix            Attempt automatic fixes (doctor)
+  --load-extensions Import and initialize enabled plugins' extensions during doctor (executes plugin code)
   --analyze        Compare exactly two extensions you name (installed name, or path to an extension file or
                    directory) with an AI model (doctor). Read-only; sends their files to the model after consent
                    and never runs them. Not combinable with --fix

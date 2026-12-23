@@ -23,6 +23,12 @@
 - `PolyphonicRecallEngine.temporalVoice()` now takes the ids of the memories the other voices surfaced as its second argument and only scores those ([#15896](https://github.com/can1357/oh-my-pi/pull/15896) by [@andrebrait](https://github.com/andrebrait))
 - Recall omits zero-weight memories even when an explicit `veracity` filter selects them, and derived facts now obey that filter using their source memory's label; use `get(id)` for raw inspection of known-false or otherwise excluded rows ([#15896](https://github.com/can1357/oh-my-pi/pull/15896) by [@andrebrait](https://github.com/andrebrait))
 
+## [19.8.12] - 2026-12-23
+
+### Fixed
+
+- Fixed resumed embedding rebuilds overwhelming the embedding worker and repeatedly timing out without progress; completed batches are saved before the next batch starts ([#23911](https://github.com/can1357/oh-my-pi/issues/23911)).
+
 ## [19.8.7] - 2026-12-21
 
 ### Changed

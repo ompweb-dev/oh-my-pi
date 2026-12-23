@@ -50,6 +50,9 @@ export default class Plugin extends Command {
 		apply: Flags.boolean({
 			description: "After --analyze, offer to hide the non-preferred copy in omp (asks for separate confirmation)",
 		}),
+		"load-extensions": Flags.boolean({
+			description: "Import and initialize enabled plugins' extensions during doctor (executes plugin code)",
+		}),
 		force: Flags.boolean({ description: "Force install" }),
 		"dry-run": Flags.boolean({
 			description:
@@ -76,6 +79,7 @@ export default class Plugin extends Command {
 			flags: {
 				json: flags.json,
 				fix: flags.fix,
+				loadExtensions: flags["load-extensions"],
 				force: flags.force,
 				analyze: flags.analyze,
 				model: flags.model,
