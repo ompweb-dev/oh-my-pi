@@ -17,6 +17,13 @@
 - Anthropic requests with no messages now fail locally with the model, provider, and how many messages arrived, instead of a bare `400 "messages is required"` ([#19881](https://github.com/can1357/oh-my-pi/pull/19881) by [@FnSGit](https://github.com/FnSGit))
 - Usage reports of a provider an extension registers now survive across omp processes. Registering a provider's first usage adapter no longer discards the reports another process cached for it, so each new session stops re-probing the provider's usage endpoint; replacing an existing adapter still invalidates them ([#20030](https://github.com/can1357/oh-my-pi/pull/20030) by [@ahsanatha](https://github.com/ahsanatha))
 
+## [19.8.11] - 2026-12-23
+
+### Fixed
+
+- Resuming an `antigravity-cli` session at a clean turn-end checkpoint now reloads the existing conversation in place instead of forking to a new `cascade_id`, preserving prompt cache reuse across `omp --resume` ([#23932](https://github.com/can1357/oh-my-pi/issues/23932)).
+- Fixed handoffs and other capped requests failing with HTTP 400 on `pi-native` gateways whose models declare `omit-max-output-tokens` ([#23946](https://github.com/can1357/oh-my-pi/issues/23946)).
+
 ## [19.8.10] - 2026-12-22
 
 ### Added

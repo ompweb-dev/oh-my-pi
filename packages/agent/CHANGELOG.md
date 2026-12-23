@@ -6,6 +6,12 @@
 
 - Added `Agent.setTurnGate()`: an embedder that admits turns itself can refuse every `prompt()` and `continue()` that bypasses its admission, which then rejects with `TurnGateRefusedError` and leaves the agent idle ([#15500](https://github.com/can1357/oh-my-pi/pull/15500) by [@andrebrait](https://github.com/andrebrait))
 
+## [19.8.11] - 2026-12-23
+
+### Fixed
+
+- Restored `prompt_cache_key` on V2 OpenAI/Codex remote compaction requests that inherit a live wire prefix, preventing WebSocket prompt-cache misses in normal sessions while still keeping explicit family-key gating intact.
+
 ## [19.8.9] - 2026-12-22
 
 ### Fixed
