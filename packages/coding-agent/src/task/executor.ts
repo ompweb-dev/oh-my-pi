@@ -68,6 +68,7 @@ import {
 import type { CompactionThresholdPair } from "../config/compaction-threshold";
 import type { CacheRetentionSettingValue } from "../config/cache-retention";
 import { type OAuthAccountPools, validateAgentAccountPools } from "../config/account-pools";
+import { validateAgentSpotlightOverrides } from "../config/agent-spotlight";
 import { type OverlayLayers, Settings } from "../config/settings";
 
 import type { ToolPathWithSource } from "../extensibility/custom-tools";
@@ -210,6 +211,7 @@ import {
 	cfgTaskMaxRecursionDepth,
 	cfgTaskAgentAdvisor,
 	cfgTaskAgentAccountPools,
+	cfgTaskAgentSpotlightOverrides,
 	cfgTaskCapEffortAtParent,
 	cfgTaskEnableLsp,
 	cfgTaskPendingJobs,
@@ -230,6 +232,7 @@ import { type JudgmentUsage, journalJudgmentUsage, type NativeJudgmentDeps } fro
 import { cfgDisabledProviders } from "../config/model-settings";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import { getRetryFallbackRole, installRetryFallbackRole } from "../session/retry-fallback-chains";
+import { cfgSpotlightExperimentEnabled } from "../spotlight/settings";
 import {
 	cfgCompactionModelThresholdsEnabled,
 	cfgCompactionThresholdPercent,
@@ -1492,8 +1495,9 @@ function inheritedSubagentServiceTiers(
 /**
  * Values of the root (non-subagent) settings a subagent chain started from.
  * Per-agent entries (`task.agentCompactionThresholdOverrides`,
- * `task.agentCacheRetentionOverrides`) apply only to the agent they name; every
- * other descendant resolves against these root values, not an ancestor's override.
+ * `task.agentCacheRetentionOverrides`, `task.agentSpotlightOverrides`) apply only
+ * to the agent they name; every other descendant resolves against these root
+ * values, not an ancestor's override.
  */
 const kChainRoot = Symbol("task.chainRoot");
 
@@ -1510,6 +1514,11 @@ export interface RootCompactionThresholds extends CompactionThresholdPair {
 interface SubagentChainRoot {
 	compactionThresholds: RootCompactionThresholds;
 	cacheRetention: CacheRetentionSettingValue;
+	/**
+	 * `spotlight.experiment.enabled`, recorded only below an agent with its own `task.agentSpotlightOverrides`
+	 * entry. Other descendants read the switch live, so turning it off mid-session still stops their requests.
+	 */
+	spotlightEnabled?: boolean;
 }
 
 /** Settings from {@link createSubagentSettings}, tagged with its chain's root values. */
@@ -1522,6 +1531,17 @@ export function cacheRetentionSettings(
 	retention: CacheRetentionSettingValue | undefined,
 ): Readonly<Record<string, unknown>> | undefined {
 	return retention === undefined ? undefined : { "providers.cacheRetention": retention };
+}
+
+/** Settings overrides applying `agentName`'s exact-name `task.agentSpotlightOverrides` entry, at spawn and cold revive. */
+export function agentSpotlightSettings(
+	settings: Settings,
+	agentName: string | undefined,
+): Readonly<Record<string, unknown>> | undefined {
+	const overrides = validateAgentSpotlightOverrides(cfgTaskAgentSpotlightOverrides.get(settings));
+	return agentName !== undefined && Object.hasOwn(overrides, agentName)
+		? { "spotlight.experiment.enabled": overrides[agentName] }
+		: undefined;
 }
 
 /**
@@ -1571,10 +1591,10 @@ export function createSubagentSettings(
 	const subagentTiers = resolveSubagentServiceTier(cfgTierSubagent.get(baseSettings), inheritedTiers);
 	// A parent subagent's own per-agent threshold must not leak to its children: descendants
 	// of a subagent pin the root's thresholds. A root parent's children read them through live.
-	// The same holds for a parent subagent's own cache retention entry.
+	// The same holds for a parent subagent's own cache retention and Spotlight entries.
 	const inheritedRoot = baseSettings[kChainRoot];
 	const inheritedRootThresholds = inheritedRoot?.compactionThresholds;
-	const chainRoot: SubagentChainRoot = inheritedRoot ?? {
+	let chainRoot: SubagentChainRoot = inheritedRoot ?? {
 		compactionThresholds: {
 			thresholdPercent: cfgCompactionThresholdPercent.get(baseSettings),
 			thresholdTokens: cfgCompactionThresholdTokens.get(baseSettings),
@@ -1582,6 +1602,9 @@ export function createSubagentSettings(
 		},
 		cacheRetention: cfgProvidersCacheRetention.get(baseSettings),
 	};
+	if (chainRoot.spotlightEnabled === undefined && overrides?.["spotlight.experiment.enabled"] !== undefined) {
+		chainRoot = { ...chainRoot, spotlightEnabled: cfgSpotlightExperimentEnabled.get(baseSettings) };
+	}
 	// Every other setting reads through to the parent live; writes on the overlay stay local.
 	const subagentSettings: SubagentChainSettings = baseSettings.overlay(
 		{
@@ -1591,6 +1614,9 @@ export function createSubagentSettings(
 				"compaction.modelThresholdsEnabled": inheritedRootThresholds.modelThresholdsEnabled,
 			}),
 			...cacheRetentionSettings(inheritedRoot?.cacheRetention),
+			...(inheritedRoot?.spotlightEnabled !== undefined && {
+				"spotlight.experiment.enabled": inheritedRoot.spotlightEnabled,
+			}),
 			// A subagent's thinking level is chosen at spawn (agent definition, `effort`, or this
 			// snapshot of the parent default); a later parent default edit must not re-steer it.
 			defaultThinkingLevel: cfgDefaultThinkingLevel.get(baseSettings),
@@ -6210,6 +6236,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		{
 			...compactionThresholdSettings(options.compactionThresholdOverride),
 			...cacheRetentionSettings(options.cacheRetentionOverride),
+			...agentSpotlightSettings(settings, agent.name),
 			...subagentLspWritethroughSettings(settings),
 			...(agent.readSummarize === false ? { "read.summarize.enabled": false } : undefined),
 			...(agent.memory === false ? MEMORY_OFF_SETTINGS : undefined),

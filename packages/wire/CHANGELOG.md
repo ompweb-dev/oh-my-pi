@@ -6,6 +6,12 @@
 
 - Developer messages accept an optional `passiveToolContext` marker so hosts can recognize passive context emitted after a tool batch ([#13269](https://github.com/can1357/oh-my-pi/pull/13269) by [@andrebrait](https://github.com/andrebrait)).
 
+## [19.8.13] - 2026-12-24
+
+### Added
+
+- Added the `strike` span token to apply strikethrough without changing the text color. Use `del` to apply both strikethrough and the deletion color.
+
 ## [19.8.7] - 2026-12-21
 
 ### Added

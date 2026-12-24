@@ -40,6 +40,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { spotlightAllowed } from "@oh-my-pi/pi-coding-agent/spotlight/access";
 import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
 import { createPersistedSubagentReviverFactory, resolveSpawner } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
 import { PerCallModelError, PerCallModelUnavailableError } from "@oh-my-pi/pi-coding-agent/task/model-approval";
@@ -69,7 +70,7 @@ function makeTempDir(prefix: string): string {
 }
 
 /** Inert shared manager exposing the members a revived subagent reads: its tools and change feed. */
-function fakeMcpManager(getTools: () => Array<{ name: string; label: string }>): MCPManager {
+function fakeMcpManager(getTools: () => Array<{ name: string; label: string; mcpServerName?: string }>): MCPManager {
 	return {
 		getTools,
 		addToolsChangedListener: () => () => {},
@@ -185,6 +186,8 @@ async function createPersistedSession(
 		actualEffort?: Effort;
 		/** The spawn's result contract: since omp 19 the child has `yield` exactly when this is set. */
 		outputSchema?: unknown;
+		/** MCP servers the subagent was limited to (`[]` = none); absent = every server. */
+		mcpServers?: string[];
 	},
 ): Promise<string> {
 	const manager = contract?.parentSession
@@ -213,6 +216,7 @@ async function createPersistedSession(
 		perCallThinkingLevel: contract?.perCallThinkingLevel,
 		actualEffort: contract?.actualEffort,
 		outputSchema: contract?.outputSchema,
+		mcpServers: contract?.mcpServers,
 		...(contract?.compactionThreshold !== undefined
 			? { compactionThreshold: contract.compactionThreshold }
 			: undefined),
@@ -728,9 +732,57 @@ describe("persisted subagent revival", () => {
 
 		expect(capturedOptions?.restrictToolNames).toBeUndefined();
 		expect(capturedOptions?.enableLsp).toBe(true);
+		expect(capturedOptions?.enableMCP).toBe(true);
 		expect(capturedOptions?.mcpManager).toBe(hostileMcp);
 		expect(capturedOptions?.mcpTools?.map(tool => tool.name)).toEqual(["mcp__server_read"]);
 		expect(capturedOptions?.customTools).toBeUndefined();
+	});
+
+	it("cold-revives a subagent with the MCP servers it spawned with", async () => {
+		const cwd = makeTempDir("@pi-revive-mcp-servers-");
+		const sessionFile = await createPersistedSession(cwd, undefined, undefined, undefined, {
+			mcpServers: ["alpha"],
+		});
+		MCPManager.setInstance(
+			fakeMcpManager(() => [
+				{ name: "mcp__alpha_read", label: "alpha/read", mcpServerName: "alpha" },
+				{ name: "mcp__bravo_send", label: "bravo/send", mcpServerName: "bravo" },
+			]),
+		);
+		let capturedOptions: CreateAgentSessionOptions | undefined;
+		vi.spyOn(sdkModule, "createAgentSession").mockImplementation(async options => {
+			capturedOptions = options;
+			return { session: createRevivedSession([]).session } as CreateAgentSessionResult;
+		});
+
+		const ref = createRef(sessionFile);
+		const reviver = await createFactory(cwd)(ref);
+		if (typeof reviver !== "function") throw new Error("Expected a persisted reviver");
+		await reviver(ref);
+
+		expect(capturedOptions?.enableMCP).toBe(true);
+		expect(capturedOptions?.mcpServers).toEqual(["alpha"]);
+		expect(capturedOptions?.mcpTools?.map(tool => tool.name)).toEqual(["mcp__alpha_read"]);
+	});
+
+	it("cold-revives an `mcp: none` subagent without any MCP manager", async () => {
+		const cwd = makeTempDir("@pi-revive-mcp-none-");
+		const sessionFile = await createPersistedSession(cwd, undefined, undefined, undefined, { mcpServers: [] });
+		MCPManager.setInstance(fakeMcpManager(() => [{ name: "mcp__alpha_read", label: "alpha/read" }]));
+		let capturedOptions: CreateAgentSessionOptions | undefined;
+		vi.spyOn(sdkModule, "createAgentSession").mockImplementation(async options => {
+			capturedOptions = options;
+			return { session: createRevivedSession([]).session } as CreateAgentSessionResult;
+		});
+
+		const ref = createRef(sessionFile);
+		const reviver = await createFactory(cwd)(ref);
+		if (typeof reviver !== "function") throw new Error("Expected a persisted reviver");
+		await reviver(ref);
+
+		expect(capturedOptions?.enableMCP).toBe(false);
+		expect(capturedOptions?.mcpServers).toEqual([]);
+		expect([capturedOptions?.mcpManager, capturedOptions?.mcpTools]).toEqual([undefined, undefined]);
 	});
 
 	it("leaves isolated sessions transcript-only even when the workspace still exists", async () => {
@@ -1688,6 +1740,53 @@ describe("persisted subagent revival", () => {
 
 		expect(capturedOptions?.modelPattern).toBe("anthropic/claude-sonnet-4-5");
 		expect(capturedOptions?.modelPatternParentFallback).toBe("anthropic/claude-sonnet-4-5");
+	});
+
+	it("follows its agent's current Spotlight entry, as a resumed session follows the experiment switch", async () => {
+		const cwd = makeTempDir("@pi-revive-spotlight-");
+		const settings = Settings.isolated({
+			"spotlight.experiment.enabled": true,
+			"task.agentSpotlightOverrides": { reviewer: false },
+		});
+		let capturedOptions: CreateAgentSessionOptions | undefined;
+		vi.spyOn(sdkModule, "createAgentSession").mockImplementation(async options => {
+			capturedOptions = options;
+			return { session: createRevivedSession([]).session } as CreateAgentSessionResult;
+		});
+
+		for (const [agent, allowed] of [
+			["reviewer", false],
+			["worker", true],
+		] as const) {
+			const sessionFile = await createPersistedSession(cwd, undefined, undefined, undefined, { agent });
+			const ref = createRef(sessionFile);
+			const reviver = await createFactory(cwd, undefined, { settings })(ref);
+			if (typeof reviver !== "function") throw new Error("Expected a persisted reviver");
+			await reviver(ref);
+
+			const revivedSettings = capturedOptions?.settings;
+			if (!revivedSettings) throw new Error("Expected revived child settings");
+			expect(spotlightAllowed(revivedSettings)).toBe(allowed);
+		}
+	});
+
+	it("caps a revived subagent's cache warming at streaming, like a fresh spawn, so it never warms once settled", async () => {
+		const cwd = makeTempDir("@pi-revive-cache-warming-");
+		const sessionFile = await createPersistedSession(cwd);
+		let capturedOptions: CreateAgentSessionOptions | undefined;
+		vi.spyOn(sdkModule, "createAgentSession").mockImplementation(async options => {
+			capturedOptions = options;
+			return { session: createRevivedSession([]).session } as CreateAgentSessionResult;
+		});
+
+		const ref = createRef(sessionFile);
+		const reviver = await createFactory(cwd, undefined, {
+			settings: Settings.isolated({ "providers.cacheWarming": "idle" }),
+		})(ref);
+		if (typeof reviver !== "function") throw new Error("Expected a persisted reviver");
+		await reviver(ref);
+
+		expect(capturedOptions?.cacheWarming).toBe("streaming");
 	});
 
 	it("reinstalls the spawn's subagent fallback chain so it still routes at a changed effort (#13789)", async () => {
