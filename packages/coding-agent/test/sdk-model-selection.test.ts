@@ -50,6 +50,10 @@ import {
 } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { cfgRetryFallbackChains } from "@oh-my-pi/pi-coding-agent/session/settings";
 
+const RUNTIME = "runtime-provider/runtime-model";
+const RUNTIME_FALLBACK = "runtime-provider/runtime-fallback-model";
+const modelKey = (model?: { provider: string; id: string }) => model && `${model.provider}/${model.id}`;
+
 describe("createAgentSession deferred model pattern resolution", () => {
 	let tempDir: string;
 	let fixtureDir: string;
@@ -1343,13 +1347,84 @@ describe("createAgentSession deferred model pattern resolution", () => {
 			hasUI: false,
 		});
 		try {
-			expect(session.model?.provider).toBe("runtime-provider");
-			expect(session.model?.id).toBe("runtime-fallback-model");
-			expect(modelFallbackMessage).toContain(
-				"runtime-provider/runtime-model -> runtime-provider/runtime-fallback-model",
-			);
+			expect(modelKey(session.model)).toBe(RUNTIME_FALLBACK);
+			expect(modelFallbackMessage).toContain(`${RUNTIME} -> ${RUNTIME_FALLBACK}`);
 			expect(modelFallbackMessage).toMatch(/preflight/i);
 			expect(modelFallbackMessage).toMatch(/no request.*source model/i);
+			// A pattern list carries no chain back to the skipped model.
+			expect(modelFallbackMessage).not.toMatch(/returns to it/);
+		} finally {
+			await session.dispose();
+		}
+	});
+
+	test("returns to the resolved model when a role's bare selector was depleted at startup", async () => {
+		const settings = Settings.isolated({
+			"retry.usageAwareFallback": true,
+			"retry.fallbackChains": { task: [RUNTIME_FALLBACK] },
+		});
+		settings.setModelRole("task", "runtime-model");
+		const options = buildSessionOptions("task");
+		vi.spyOn(options.authStorage.health, "model").mockImplementation(async (_provider, healthOptions) =>
+			healthOptions.modelId === "runtime-model"
+				? { state: "depleted", accounts: [{ credentialId: 1, credentialType: "oauth", state: "depleted" }] }
+				: { state: "healthy", accounts: [{ credentialId: 2, credentialType: "oauth", state: "healthy" }] },
+		);
+		const { session } = await createAgentSession({ ...options, settings, hasUI: false });
+		try {
+			expect(modelKey(session.model)).toBe(RUNTIME_FALLBACK);
+			expect(session.preferredModel).toEqual({ selector: RUNTIME, returns: true, resetsAt: undefined });
+		} finally {
+			await session.dispose();
+		}
+	});
+
+	test("returns to a skipped role primary, with its own reset, after an earlier selector also ran out", async () => {
+		const reset = Date.UTC(2100, 0, 1);
+		const settings = Settings.isolated({
+			"retry.usageAwareFallback": true,
+			"retry.fallbackChains": { task: [RUNTIME_FALLBACK] },
+		});
+		settings.setModelRole("task", RUNTIME);
+		const earlier: ExtensionFactory = pi => {
+			pi.registerProvider("earlier", {
+				baseUrl: "https://earlier.example.com/v1",
+				apiKey: "RUNTIME_KEY",
+				api: "openai-completions",
+				models: [
+					{
+						id: "first",
+						name: "first",
+						reasoning: false,
+						input: ["text"],
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+						contextWindow: 128000,
+						maxTokens: 8192,
+					},
+				],
+			});
+		};
+		const options = buildSessionOptions("earlier/first,task");
+		vi.spyOn(options.authStorage.health, "model").mockImplementation(async (_provider, healthOptions) => {
+			if (healthOptions.modelId === "runtime-fallback-model") {
+				return { state: "healthy", accounts: [{ credentialId: 1, credentialType: "oauth", state: "healthy" }] };
+			}
+			const resetsAt = healthOptions.modelId === "runtime-model" ? reset : reset + 60_000;
+			return {
+				state: "depleted",
+				accounts: [{ credentialId: 1, credentialType: "oauth", state: "depleted", resetsAt }],
+			};
+		});
+		const { session, modelFallbackMessage } = await createAgentSession({
+			...options,
+			settings,
+			hasUI: false,
+			extensions: [providerExtension, earlier],
+		});
+		try {
+			expect(modelKey(session.model)).toBe(RUNTIME_FALLBACK);
+			expect(session.preferredModel).toEqual({ selector: RUNTIME, returns: true, resetsAt: reset });
+			expect(modelFallbackMessage).toContain(`Fallback: ${RUNTIME} ->`);
 		} finally {
 			await session.dispose();
 		}

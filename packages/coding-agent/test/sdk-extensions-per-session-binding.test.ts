@@ -76,7 +76,6 @@ describe("loadExtensions per-session binding (#2190 review fix)", () => {
 		// Distinct ExtensionRuntime instances — flagValues and pendingProviderRegistrations
 		// MUST NOT be shared, or per-session flags/registrations bleed across.
 		expect(subagent.runtime).not.toBe(parent.runtime);
-
 		// Each facade routes only through the event bus passed to its loadExtensions call.
 		const bindings = (globalThis as { __bindings?: { events: ExtensionAPI["events"] }[] }).__bindings ?? [];
 		expect(bindings).toHaveLength(2);
@@ -87,5 +86,12 @@ describe("loadExtensions per-session binding (#2190 review fix)", () => {
 		expect(deliveries).toEqual(["parent"]);
 		subagentEventBus.emit("binding-probe", undefined);
 		expect(deliveries).toEqual(["parent", "subagent"]);
+		// Emitting through a facade likewise reaches only its own session's bus.
+		const outbound: string[] = [];
+		parentEventBus.on("binding-probe-out", data => void outbound.push(`parent:${String(data)}`));
+		subagentEventBus.on("binding-probe-out", data => void outbound.push(`subagent:${String(data)}`));
+		bindings[0]!.events.emit("binding-probe-out", "0");
+		bindings[1]!.events.emit("binding-probe-out", "1");
+		expect(outbound).toEqual(["parent:0", "subagent:1"]);
 	});
 });

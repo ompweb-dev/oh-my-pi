@@ -28,6 +28,7 @@ import type { Settings } from "../config/settings";
 import { isProviderEnabled } from "../capability";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type { CustomTool } from "../extensibility/custom-tools/types";
+import { inheritableSkills } from "../extensibility/skills";
 import { sessionLocalProtocolOptions } from "../internal-urls/context";
 import { registerArtifactsDir } from "../internal-urls/registry-helpers";
 import { MCPManager } from "../mcp/manager";
@@ -784,7 +785,9 @@ async function refreshSkillsForAutoload(session: ToolSession, agent: AgentDefini
 }
 
 function resolveAgentSkillsForExecutor(session: ToolSession, agent: AgentDefinition) {
-	const fullSkills = session.skills ?? [];
+	// Skills an extension hid from this session's listing stay hidden (still loadable) in the child's;
+	// the per-role filter then decides what the child lists.
+	const fullSkills = inheritableSkills(session.skills ?? [], session.hiddenSkillNames);
 	const skills = resolveAgentSkills(fullSkills, agent);
 	// Autoload resolves against the full unfiltered list: a skill hidden from
 	// the `<skills>` listing can still be preloaded into the child's context.

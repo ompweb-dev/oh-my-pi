@@ -206,11 +206,15 @@ export class ExtensionRuntime implements IExtensionRuntime {
 	}
 }
 
-function bindProviderConfig(config: ProviderConfig, runtime: IExtensionRuntime, extension: Extension): ProviderConfig {
+function bindProviderConfig(
+	config: ProviderConfig,
+	binding: { runtime: IExtensionRuntime },
+	extension: Extension,
+): ProviderConfig {
 	const bind =
 		<TArgs extends unknown[], TResult>(callback: (...args: TArgs) => TResult, receiver: object) =>
 		(...args: TArgs): TResult =>
-			runWithExtensionRequestIdentity(runtime, extension, () => callback.apply(receiver, args));
+			runWithExtensionRequestIdentity(binding.runtime, extension, () => callback.apply(receiver, args));
 	const oauth = config.oauth;
 	const usage = config.usage;
 	return {
@@ -243,6 +247,59 @@ function bindProviderConfig(config: ProviderConfig, runtime: IExtensionRuntime, 
 	};
 }
 
+class ScopedEventBus extends EventBus {
+	readonly #subscriptions = new Set<() => void>();
+	#disposed = false;
+
+	constructor(bus: EventBus) {
+		super();
+		this.emit = bus.emit;
+		this.hasListeners = bus.hasListeners;
+		this.on = (channel, handler) => this.#subscribe(() => bus.on(channel, handler));
+		this.watchListeners = (channel, handler) => this.#subscribe(() => bus.watchListeners(channel, handler));
+		this.clear = () => {
+			for (const unsubscribe of this.#subscriptions) unsubscribe();
+			this.#subscriptions.clear();
+		};
+	}
+
+	dispose = (): void => {
+		this.#disposed = true;
+		this.clear();
+	};
+
+	#subscribe(subscribe: () => () => void): () => void {
+		if (this.#disposed) return () => {};
+		const unsubscribe = subscribe();
+		this.#subscriptions.add(unsubscribe);
+		return () => {
+			if (this.#subscriptions.delete(unsubscribe)) unsubscribe();
+		};
+	}
+}
+
+async function bindFactory(
+	extension: Extension,
+	factory: ExtensionFactory,
+	cwd: string,
+	eventBus: EventBus,
+	binding: { runtime: IExtensionRuntime },
+): Promise<Extension> {
+	const events = new ScopedEventBus(eventBus);
+	const api = new ConcreteExtensionAPI(extension, binding, cwd, events);
+	try {
+		await runWithExtensionRequestIdentity(binding.runtime, extension, () =>
+			runExtensionFactory(factory, api, binding.runtime),
+		);
+	} catch (error) {
+		events.dispose();
+		throw error;
+	}
+	extension.disposeEvents = events.dispose;
+	if (!isFilesystemSourcePath(extension.resolvedPath)) extension.factory = factory;
+	return extension;
+}
+
 /**
  * ExtensionAPI implementation for an extension.
  * Registration methods write to the extension object.
@@ -260,7 +317,7 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 		sourceId: string;
 	}> = [];
 	readonly #extension: Extension;
-	readonly #runtime: IExtensionRuntime;
+	readonly #binding: { runtime: IExtensionRuntime };
 	readonly #cwd: string;
 	readonly events: ExtensionEventBus;
 
@@ -268,12 +325,16 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 		return getCodingAgentApi();
 	}
 
-	constructor(extension: Extension, runtime: IExtensionRuntime, cwd: string, eventBus: EventBus) {
+	get #runtime(): IExtensionRuntime {
+		return this.#binding.runtime;
+	}
+
+	constructor(extension: Extension, binding: { runtime: IExtensionRuntime }, cwd: string, eventBus: EventBus) {
 		this.#extension = extension;
-		this.#runtime = runtime;
+		this.#binding = binding;
 		this.#cwd = cwd;
 		this.events = bindExtensionEventBus(eventBus, action =>
-			runWithExtensionRequestIdentity(runtime, extension, action),
+			runWithExtensionRequestIdentity(binding.runtime, extension, action),
 		);
 		// Extensions destructure `pi.on` or forward API methods as callbacks, so every
 		// prototype method must keep its receiver when detached. Walk the prototype
@@ -510,7 +571,7 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 		this.#extension.registersProviders = true;
 		this.#runtime.registerProvider(
 			name,
-			bindProviderConfig(config, this.#runtime, this.#extension),
+			bindProviderConfig(config, this.#binding, this.#extension),
 			this.#extension.path,
 		);
 	}
@@ -604,7 +665,7 @@ async function bindExtension(
 	imported: PreparedExtension,
 	cwd: string,
 	eventBus: EventBus,
-	runtime: IExtensionRuntime,
+	binding: { runtime: IExtensionRuntime },
 ): Promise<{ extension: Extension | null; error: string | null }> {
 	const factory = imported.factory;
 	if (imported.error !== null || factory === null) {
@@ -613,13 +674,9 @@ async function bindExtension(
 	try {
 		const extension = createExtension(extensionPath, imported.resolvedPath);
 		if (imported.canonicalPath && isFilesystemSourcePath(imported.resolvedPath)) {
-			registerExtensionRequestIdentity(runtime, extension, imported.canonicalPath);
+			registerExtensionRequestIdentity(binding.runtime, extension, imported.canonicalPath);
 		}
-		const api = new ConcreteExtensionAPI(extension, runtime, cwd, eventBus);
-		await runWithExtensionRequestIdentity(runtime, extension, () =>
-			withHostGuard(() => runExtensionFactory(factory, api, runtime)),
-		);
-
+		await withHostGuard(() => bindFactory(extension, factory, cwd, eventBus, binding));
 		return { extension, error: null };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
@@ -637,10 +694,7 @@ export async function loadExtensionFromFactory(
 	runtime: IExtensionRuntime,
 	name = "<inline>",
 ): Promise<Extension> {
-	const extension = createExtension(name, name);
-	const api = new ConcreteExtensionAPI(extension, runtime, cwd, eventBus);
-	await runWithExtensionRequestIdentity(runtime, extension, () => runExtensionFactory(factory, api, runtime));
-	return extension;
+	return bindFactory(createExtension(name, name), factory, cwd, eventBus, { runtime });
 }
 
 /**
@@ -665,27 +719,50 @@ export async function loadExtensions(
  * Bind previously imported extension factories. A fresh session runtime is
  * created unless `runtime` is given: deferred startup extensions bind into the
  * live session's runtime so they share its flag values and wired actions.
+ * Reloads can provide `runtimeAfterBinding` to use startup registration and
+ * rollback semantics, then route the bound APIs to the initialized runtime, and
+ * `running` (by resolved path) to bind the version that ran before in place of
+ * one that fails; the failure is still reported.
  */
 export async function bindPreparedExtensions(
 	preparedExtensions: readonly PreparedExtension[],
 	cwd: string,
 	eventBus?: EventBus,
 	runtime: IExtensionRuntime = new ExtensionRuntime(),
+	runtimeAfterBinding?: IExtensionRuntime,
+	running?: ReadonlyMap<string, PreparedExtension>,
 ): Promise<LoadExtensionsResult> {
 	const extensions: Extension[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
 	const resolvedEventBus = eventBus ?? new EventBus();
+	const binding = { runtime };
+	const bound: PreparedExtension[] = [];
+	const boundExtensions: Array<{ extension: Extension; prepared: PreparedExtension }> = [];
 
-	for (const prepared of preparedExtensions) {
-		const { extension, error } = await bindExtension(prepared.path, prepared, cwd, resolvedEventBus, runtime);
-
-		if (error) {
-			errors.push({ path: prepared.path, error });
-			continue;
+	for (let prepared of preparedExtensions) {
+		let result = await bindExtension(prepared.path, prepared, cwd, resolvedEventBus, binding);
+		if (result.error) {
+			errors.push({ path: prepared.path, error: result.error });
+			const fallback = running?.get(prepared.resolvedPath);
+			if (fallback) {
+				prepared = fallback;
+				result = await bindExtension(prepared.path, prepared, cwd, resolvedEventBus, binding);
+			}
 		}
-
-		if (extension) {
-			extensions.push(extension);
+		bound.push(prepared);
+		if (result.extension) {
+			extensions.push(result.extension);
+			boundExtensions.push({ extension: result.extension, prepared });
+		}
+	}
+	if (runtimeAfterBinding) {
+		binding.runtime = runtimeAfterBinding;
+		// Request identities were registered under the startup runtime; the bound APIs now route to
+		// the initialized one, so re-register under it or attribution falls back to core.
+		for (const { extension, prepared } of boundExtensions) {
+			if (prepared.canonicalPath && isFilesystemSourcePath(prepared.resolvedPath)) {
+				registerExtensionRequestIdentity(runtimeAfterBinding, extension, prepared.canonicalPath);
+			}
 		}
 	}
 
@@ -693,7 +770,7 @@ export async function bindPreparedExtensions(
 		extensions,
 		errors,
 		runtime,
-		preparedExtensions: [...preparedExtensions],
+		preparedExtensions: bound,
 	};
 }
 
