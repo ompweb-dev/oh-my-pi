@@ -6,6 +6,12 @@
 
 - Added `Agent.setTurnGate()`: an embedder that admits turns itself can refuse every `prompt()` and `continue()` that bypasses its admission, which then rejects with `TurnGateRefusedError` and leaves the agent idle ([#15500](https://github.com/can1357/oh-my-pi/pull/15500) by [@andrebrait](https://github.com/andrebrait))
 
+## [19.8.16] - 2026-12-29
+
+### Fixed
+
+- Cancelling conversation compaction no longer triggers a follow-up summary request ([#24620](https://github.com/can1357/oh-my-pi/pull/24620) by [@eggpeat](https://github.com/eggpeat)).
+
 ## [19.8.15] - 2026-12-27
 
 ### Added

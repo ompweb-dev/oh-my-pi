@@ -622,6 +622,12 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 								...(context?.parentToolCallId !== undefined && { parentToolCallId: context.parentToolCallId }),
 								...(approvalCheck.reason ? { reason: approvalCheck.reason } : {}),
 								approvalMode,
+								...(resolved.policy === "prompt" && { source: resolved.source }),
+								input: normalizeToolEventInput(
+									toolName,
+									resolveToolEventInput(this.tool, this.#observableArgs(effectiveParams, context)),
+								),
+								masked: privateApproval,
 								safetyChecks,
 							},
 							answerable: extensionAnswerable(resolved, { hasUI, safetyChecks }),
@@ -693,11 +699,11 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 
 			// The broker already prompted (or an extension answered) and reported the
 			// resolution; apply its answer here.
-			const answer = outcome.answer;
+			const { answer, by, reason } = outcome;
 			if (answer === "deny") {
 				cancelPreflight();
 				throw new Error(
-					`Tool call denied by ${outcome.by === "extension" ? "extension" : "user"}: ${this.tool.name}`,
+					`Tool call denied by ${by === "extension" ? "extension" : "user"}: ${this.tool.name}${reason ? `\nReason: ${reason}` : ""}`,
 				);
 			}
 			if (answer === "session" && sessionScope) this.runner.grantSessionApproval(sessionScope.key);
@@ -710,6 +716,31 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 					throw new Error("Provider safety approval context is unavailable");
 				}
 				context.providerSafetyApproved = true;
+			}
+		}
+
+		if (this.runner.hasHandlers("tool_call_final")) {
+			try {
+				const veto = await this.runner.emitFinalToolCall(
+					{
+						type: "tool_call_final",
+						toolName,
+						toolCallId,
+						...(context?.parentToolCallId !== undefined && { parentToolCallId: context.parentToolCallId }),
+						input: normalizeToolEventInput(
+							toolName,
+							resolveToolEventInput(this.tool, this.#observableArgs(effectiveParams, context)),
+						),
+						masked: privateApproval,
+					},
+					signal,
+					this.#agent,
+				);
+				if (veto?.block) throw new Error(veto.reason || "Final tool check refused execution");
+				checkApprovalContext();
+			} catch (error) {
+				cancelPreflight();
+				throw error;
 			}
 		}
 

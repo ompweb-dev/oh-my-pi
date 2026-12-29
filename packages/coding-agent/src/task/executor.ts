@@ -129,10 +129,10 @@ import {
 	assertModelFitsTaskEffortCeiling,
 	assertModelSupportsEffortCeiling,
 	capEffortCeilingAtParent,
-	clampThinkingLevelToCeiling,
 	effortCeilingFor,
 	prewalkWouldBeNoop,
 	resolveTaskEffortLevel,
+	resolveThinkingLevelForModelWithinCeiling,
 	type TaskEffort,
 	type ThinkingLevelCeiling,
 } from "../thinking/levels";
@@ -6624,15 +6624,17 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// `actualEffort` sits one step above both.
 			const perCallLevel =
 				options.callerSelectedModel && explicitThinkingLevel && resolvedThinkingLevel !== AUTO_THINKING;
+			const resolveSpawnLevel = (level: ConfiguredThinkingLevel | undefined) =>
+				resolveThinkingLevelForModelWithinCeiling(model, level, modelEffortCeiling) ?? level;
 			const effortLevel =
 				actualEffort !== undefined
-					? clampThinkingLevelToCeiling(model, clampThinkingLevelForModel(model, actualEffort), modelEffortCeiling)
+					? resolveSpawnLevel(clampThinkingLevelForModel(model, actualEffort))
 					: options.effort !== undefined && !perCallLevel
 						? resolveTaskEffortLevel(model, options.effort, modelEffortCeiling)
 						: undefined;
 			const explicitLevel =
 				explicitThinkingLevel && resolvedThinkingLevel !== AUTO_THINKING
-					? clampThinkingLevelToCeiling(model, resolvedThinkingLevel, modelEffortCeiling)
+					? resolveSpawnLevel(resolvedThinkingLevel)
 					: resolvedThinkingLevel;
 			if (model) {
 				const displayLevel = effortLevel ?? (explicitThinkingLevel ? explicitLevel : undefined);
@@ -6645,12 +6647,16 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			}
 			// Precedence: a parent thinking `off` > caller `actualEffort` > per-call `:level` >
 			// caller `effort` > explicit `:level` suffix on the resolved model pattern >
-			// agent-definition default (e.g. task's `auto`) > pattern-derived level. The
-			// session clamps whichever wins to `spawnEffortCeiling`.
-			const effectiveThinkingLevel =
+			// agent-definition default (e.g. task's `auto`) > pattern-derived level. Whichever
+			// concrete level wins is clamped to `spawnEffortCeiling` (through the model's
+			// effort aliases); `auto` keeps its provisional and per-turn picks capped inside
+			// the session.
+			const selectedThinkingLevel =
 				parentThinking === ThinkingLevel.Off
 					? ThinkingLevel.Off
 					: (effortLevel ?? (explicitThinkingLevel ? explicitLevel : (thinkingLevel ?? resolvedThinkingLevel)));
+			const effectiveThinkingLevel =
+				selectedThinkingLevel === AUTO_THINKING ? selectedThinkingLevel : resolveSpawnLevel(selectedThinkingLevel);
 			resolvedAt = performance.now();
 			const effectiveCwd = worktree ?? cwd;
 			// This launch is a fresh spawn (it passes `expectedAgentRef: null`). Before the transcript opens (opening

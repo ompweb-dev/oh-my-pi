@@ -268,14 +268,18 @@ export class ModelControls {
 		return this.#serviceTierByFamily;
 	}
 
-	/** Restores thinking state from a transcript without persisting a new entry. */
+	/**
+	 * Restores thinking state from a transcript without persisting a new entry.
+	 * A saved concrete level is restored as-is so an explicit user override
+	 * survives a revive; `auto` still clamps its provisional level to the ceiling.
+	 */
 	restoreThinkingLevel(level: ConfiguredThinkingLevel | undefined): void {
 		this.#autoThinking = level === AUTO_THINKING;
 		this.#autoResolvedLevel = undefined;
 		this.#thinkingLevel =
 			level === AUTO_THINKING
 				? clampThinkingLevelToCeiling(this.#model, resolveProvisionalAutoLevel(this.#model), this.#ceiling)
-				: resolveThinkingLevelForModel(this.#model, clampThinkingLevelToCeiling(this.#model, level, this.#ceiling));
+				: resolveThinkingLevelForModel(this.#model, level);
 		this.#applyThinkingLevelToAgent(this.#thinkingLevel);
 	}
 
@@ -351,7 +355,7 @@ export class ModelControls {
 		model: Model,
 		thinkingLevel?: ConfiguredThinkingLevel,
 		options?: TemporaryModelOptions & { prewalk?: boolean; metadataResolved?: boolean },
-		selection: "explicit" | "automatic" = "explicit",
+		selection: "explicit" | "automatic" | "agent" = "explicit",
 		isCurrent?: () => boolean,
 	): Promise<boolean> {
 		if (!this.#host.modelRegistry.hasConfiguredAuth(model)) {
@@ -372,7 +376,10 @@ export class ModelControls {
 
 		this.#host.modelRegistry.clearSuppressedSelector(formatModelStringWithRouting(targetModel));
 		this.#host.clearActiveRetryFallback();
-		await this.#host.setModelWithProviderSessionReset(targetModel, selection);
+		await this.#host.setModelWithProviderSessionReset(
+			targetModel,
+			selection === "automatic" ? "automatic" : "explicit",
+		);
 		// Identity, not object equality: the agent's resolver and metadata rebinds swap in refitted rows of the
 		// same model. Only a different model means another selection replaced this one during reconciliation.
 		const landed = routedModelsAreEqual(this.#model, targetModel);
@@ -388,12 +395,17 @@ export class ModelControls {
 			this.#host.settings.getStorage()?.recordModelUsage(`${targetModel.provider}/${targetModel.id}`);
 		}
 
+		const applyCeiling = selection !== "explicit";
 		// A user selection during the switch owns effort, even on the same model.
 		if (isCurrent?.() === false || !landed) {
-			this.#reapplyThinkingLevel();
+			this.#reapplyThinkingLevel(undefined, applyCeiling);
 		} else {
-			if (thinkingLevel !== undefined) this.setThinkingLevel(thinkingLevel);
-			else this.#reapplyThinkingLevel(targetModel.thinking?.defaultLevel);
+			if (thinkingLevel !== undefined) {
+				if (applyCeiling) this.setThinkingLevelWithinCeiling(thinkingLevel);
+				else this.setThinkingLevel(thinkingLevel);
+			} else {
+				this.#reapplyThinkingLevel(targetModel.thinking?.defaultLevel, applyCeiling);
+			}
 			if (speed) this.setModelSpeed(speed);
 		}
 		await this.#host.reconcileHead();
@@ -425,7 +437,7 @@ export class ModelControls {
 			const level =
 				change.thinkingLevel ??
 				(selection.explicitThinkingLevel ? selection.thinkingLevel : change.defaultThinkingLevel);
-			if (!(await this.setModelTemporary(selection.model, level, undefined, "explicit", isCurrent))) {
+			if (!(await this.setModelTemporary(selection.model, level, undefined, "agent", isCurrent))) {
 				throw new Error("Agent model change was superseded.");
 			}
 			return;
@@ -662,12 +674,28 @@ export class ModelControls {
 	}
 
 	/**
-	 * Set the thinking level. `auto` enables per-turn classification. Entering
-	 * auto writes its provisional level plus `configured: "auto"` immediately,
-	 * giving external readers an authoritative selection receipt before the next
-	 * user turn. Later classifications persist only changed concrete resolutions.
+	 * Set the thinking level from an explicit user selection. The session effort
+	 * ceiling constrains automatic and agent-originated choices, never the user's;
+	 * only the active model's supported levels apply. Selecting `auto` still lets
+	 * per-turn classification respect the ceiling: entering auto writes its
+	 * provisional level plus `configured: "auto"` immediately, giving external
+	 * readers an authoritative selection receipt before the next user turn;
+	 * later classifications persist only changed concrete resolutions.
 	 */
 	setThinkingLevel(level: ConfiguredThinkingLevel | undefined, persist: boolean = false): void {
+		this.#setThinkingLevel(level, persist, false);
+	}
+
+	/**
+	 * Set the thinking level for an agent-originated or automatic change (task
+	 * `effort` hints, `agent://` writes, prewalk, retry fallback). Clamped to the
+	 * session effort ceiling.
+	 */
+	setThinkingLevelWithinCeiling(level: ConfiguredThinkingLevel | undefined): void {
+		this.#setThinkingLevel(level, false, true);
+	}
+
+	#setThinkingLevel(level: ConfiguredThinkingLevel | undefined, persist: boolean, applyCeiling: boolean): void {
 		if (level === AUTO_THINKING) {
 			const provisional = clampThinkingLevelToCeiling(
 				this.#model,
@@ -696,10 +724,11 @@ export class ModelControls {
 		if (wasAuto) this.#host.notePromptShapeChanging();
 		this.#autoThinking = false;
 		this.#autoResolvedLevel = undefined;
-		const effectiveLevel = resolveThinkingLevelForModel(
-			this.#model,
-			clampThinkingLevelToCeiling(this.#model, level, this.#ceiling),
-		);
+		const model = this.#model;
+		const ceiling = applyCeiling ? this.#ceiling : undefined;
+		const resolved = resolveThinkingLevelForModel(model, clampThinkingLevelToCeiling(model, level, ceiling));
+		const effectiveLevel =
+			resolved === ThinkingLevel.Off ? resolved : clampThinkingLevelToCeiling(model, resolved, ceiling);
 		// Leaving auto must persist even when the resolved effort is unchanged (e.g.
 		// auto resolved to medium, then the user pins medium): otherwise the latest
 		// session entry keeps `configured: "auto"` and resume re-enables auto.
@@ -722,26 +751,27 @@ export class ModelControls {
 	 * Re-apply the active thinking selection after a model change. Preserves `auto`
 	 * (re-clamping the provisional level to the new model); otherwise carries the
 	 * current level, clamped to the nearest effort the new model supports.
-	 * `fallback` (the new model's own default) applies only when no level is set.
+	 * `fallback` (the new model's own default) applies only when no level is set;
+	 * `applyCeiling` keeps automatic model switches within the session effort ceiling.
 	 */
-	#reapplyThinkingLevel(fallback?: ThinkingLevel): void {
-		this.setThinkingLevel(
-			this.#autoThinking ? AUTO_THINKING : automaticThinkingLevel(this.#model, this.#thinkingLevel ?? fallback),
-		);
+	#reapplyThinkingLevel(fallback?: ThinkingLevel, applyCeiling: boolean = false): void {
+		const level = this.#autoThinking
+			? AUTO_THINKING
+			: automaticThinkingLevel(this.#model, this.#thinkingLevel ?? fallback);
+		if (applyCeiling) this.setThinkingLevelWithinCeiling(level);
+		else this.setThinkingLevel(level);
 	}
 
-	/** All selectable effort selectors for the active model, in cycle order. */
+	/**
+	 * All selectable effort selectors for the active model, in cycle order. A
+	 * session effort ceiling does not hide levels from an explicit user selection.
+	 */
 	getAvailableEffortSelectors(): ConfiguredThinkingLevel[] {
 		if (!this.#model?.reasoning) return [];
 		const efforts = this.getAvailableThinkingLevels();
-		const ceiling = this.#ceiling;
-		const selectable =
-			ceiling === undefined
-				? efforts
-				: efforts.filter(level => THINKING_EFFORTS.indexOf(level) <= THINKING_EFFORTS.indexOf(ceiling));
 		return canTurnThinkingOff(this.#model)
-			? [ThinkingLevel.Off, AUTO_THINKING, ...selectable]
-			: [AUTO_THINKING, ...selectable];
+			? [ThinkingLevel.Off, AUTO_THINKING, ...efforts]
+			: [AUTO_THINKING, ...efforts];
 	}
 
 	/**
