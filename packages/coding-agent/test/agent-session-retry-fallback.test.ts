@@ -8704,11 +8704,17 @@ describe("AgentSession retry fallback", () => {
 		expect(session.model?.id).toBe(fallbackModel.id);
 		// A single spawn-wide ceiling would have held the fallback at the primary's `low`.
 		expect(session.thinkingLevel).toBe(Effort.Medium);
-		// Later effort changes on the fallback are offered and clamped against its own entry too.
+		// Later effort changes on the fallback are clamped against its own entry too, on the
+		// agent-originated path (`agent://` writes via `applyAgentModelChange`). Explicit user
+		// selections are exempt from the ceiling upstream: the picker lists every supported
+		// level and `setThinkingLevel` can raise above it.
 		const selectors = session.getAvailableEffortSelectors();
 		expect(selectors).toContain(Effort.Medium);
-		expect(selectors).not.toContain(Effort.High);
+		expect(selectors).toContain(Effort.High);
 		session.setThinkingLevel(Effort.Max);
+		expect(session.thinkingLevel).toBe(Effort.Max);
+		const applied = await session.applyAgentModelChange({ effort: Effort.Max });
+		expect(applied.effort).toBe(Effort.Medium);
 		expect(session.thinkingLevel).toBe(Effort.Medium);
 	});
 
