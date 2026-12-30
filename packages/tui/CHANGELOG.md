@@ -15,6 +15,12 @@
 
 - Fixed the `/usage` activity calendar replacing its painted history with "Usage history unavailable" when the refresh after it fails; the history stays, marked not synced ([#19896](https://github.com/can1357/oh-my-pi/pull/19896) by [@Xytronix](https://github.com/Xytronix))
 
+## [19.9.0] - 2026-12-29
+
+### Fixed
+
+- Fixed an issue where opening a subagent transcript from a long Tern session hid the first messages and prevented scrolling back to them.
+
 ## [19.8.15] - 2026-12-27
 
 ### Fixed

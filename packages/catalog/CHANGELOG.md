@@ -13,6 +13,12 @@
 - Devin usage from two organizations under one email is no longer merged into one account ([#19928](https://github.com/can1357/oh-my-pi/pull/19928) by [@will-bogusz](https://github.com/will-bogusz))
 - Devin's Gemini 4 Neon images are now budgeted at the 1,089 tokens Devin bills per image, measured across sizes, instead of the unverified 1,120-token Gemini estimate ([#19883](https://github.com/can1357/oh-my-pi/pull/19883) by [@will-bogusz](https://github.com/will-bogusz))
 
+## [19.9.0] - 2026-12-29
+
+### Added
+
+- The omp pass now lists fal’s image, speech, and video models under the `stencil/fal/` prefix.
+
 ## [19.8.16] - 2026-12-29
 
 ### Added

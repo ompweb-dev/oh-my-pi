@@ -17,6 +17,14 @@
 - Anthropic requests with no messages now fail locally with the model, provider, and how many messages arrived, instead of a bare `400 "messages is required"` ([#19881](https://github.com/can1357/oh-my-pi/pull/19881) by [@FnSGit](https://github.com/FnSGit))
 - Usage reports of a provider an extension registers now survive across omp processes. Registering a provider's first usage adapter no longer discards the reports another process cached for it, so each new session stops re-probing the provider's usage endpoint; replacing an existing adapter still invalidates them ([#20030](https://github.com/can1357/oh-my-pi/pull/20030) by [@ahsanatha](https://github.com/ahsanatha))
 
+## [19.9.0] - 2026-12-29
+
+### Added
+
+- Added support for serving-priority tiers on Stencil models that offer them.
+- `/usage` now shows the omp pass media budget as a separate 30-day limit. When that budget runs out, image and speech requests switch to another Stencil login if available or report when the budget resets. Chat remains available on the original login.
+- Speech results identify the actual audio container when it differs from the requested one.
+
 ## [19.8.16] - 2026-12-29
 
 ### Added
