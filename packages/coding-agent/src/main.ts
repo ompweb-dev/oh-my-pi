@@ -1996,15 +1996,7 @@ export async function runRootCommand(
 		if (parsedArgs.noPty || parsedArgs.mode === "rpc-ui" || parsedArgs.mode === "acp" || sessionHost) {
 			Bun.env.PI_NO_PTY = "1";
 		}
-		if (
-			parsedArgs.noTitle ||
-			parsedArgs.mode === "rpc" ||
-			parsedArgs.mode === "rpc-ui" ||
-			sessionHost ||
-			parsedArgs.mode === "acp"
-		) {
-			Bun.env.PI_NO_TITLE = "1";
-		}
+		if (parsedArgs.noTitle || isRpcMode(parsedArgs.mode) || sessionHost) Bun.env.PI_NO_TITLE = "1";
 
 		logger.time("initializeWithSettings", initializeWithSettings, settingsInstance);
 
@@ -2300,7 +2292,7 @@ export async function runRootCommand(
 				backgroundLifecycle: isInteractive ? "interactive" : "externalHost",
 				waitShellJobs: parsedArgs.waitAsync === true && !isInteractive && !isProtocolMode,
 				printMode: !isInteractive && !isProtocolMode,
-				autoTitle: isInteractive,
+				autoTitle: isInteractive || mode === "acp",
 				showsTitle: isProtocolMode,
 				deferHintCompression: isInteractive,
 				settings: settingsInstance,

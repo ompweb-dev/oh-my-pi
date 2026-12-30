@@ -406,7 +406,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 						toolCallId,
 						...(context?.parentToolCallId !== undefined && { parentToolCallId: context.parentToolCallId }),
 						input: normalizeToolEventInput(
-							this.tool.name,
+							this.tool,
 							resolveToolEventInput(this.tool, this.#observableArgs(params, context)),
 						),
 					},
@@ -624,7 +624,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 								approvalMode,
 								...(resolved.policy === "prompt" && { source: resolved.source }),
 								input: normalizeToolEventInput(
-									toolName,
+									this.tool,
 									resolveToolEventInput(this.tool, this.#observableArgs(effectiveParams, context)),
 								),
 								masked: privateApproval,
@@ -728,7 +728,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 						toolCallId,
 						...(context?.parentToolCallId !== undefined && { parentToolCallId: context.parentToolCallId }),
 						input: normalizeToolEventInput(
-							toolName,
+							this.tool,
 							resolveToolEventInput(this.tool, this.#observableArgs(effectiveParams, context)),
 						),
 						masked: privateApproval,
@@ -785,7 +785,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 					toolCallId,
 					...(context?.parentToolCallId !== undefined && { parentToolCallId: context.parentToolCallId }),
 					input: normalizeToolEventInput(
-						this.tool.name,
+						this.tool,
 						resolveToolEventInput(this.tool, this.#observableArgs(effectiveParams, context)),
 					),
 					content: result.content,
