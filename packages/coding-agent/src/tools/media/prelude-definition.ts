@@ -15,6 +15,7 @@ import { MEDIA_AUDIO_ACTIONS, runMediaAudioAction } from "./audio";
 import { MEDIA_IMAGE_ACTIONS, runMediaImageAction } from "./image";
 import { MEDIA_JOB_ACTIONS, runMediaJobAction } from "./job";
 import { MEDIA_MESH_ACTIONS, runMediaMeshAction } from "./mesh";
+// @ts-ignore Bun imports this JavaScript source as text instead of evaluating its module shape.
 import mediaJavascript from "./prelude.js" with { type: "text" };
 import mediaPython from "./prelude.py" with { type: "text" };
 import { MEDIA_SPEECH_ACTIONS, runMediaSpeechAction } from "./speech";
