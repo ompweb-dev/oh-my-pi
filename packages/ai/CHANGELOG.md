@@ -17,6 +17,14 @@
 - Anthropic requests with no messages now fail locally with the model, provider, and how many messages arrived, instead of a bare `400 "messages is required"` ([#19881](https://github.com/can1357/oh-my-pi/pull/19881) by [@FnSGit](https://github.com/FnSGit))
 - Usage reports of a provider an extension registers now survive across omp processes. Registering a provider's first usage adapter no longer discards the reports another process cached for it, so each new session stops re-probing the provider's usage endpoint; replacing an existing adapter still invalidates them ([#20030](https://github.com/can1357/oh-my-pi/pull/20030) by [@ahsanatha](https://github.com/ahsanatha))
 
+## [19.9.2] - 2027-01-01
+
+### Fixed
+
+- Devin now retries temporary `unavailable` stream errors when no output has been committed ([#25177](https://github.com/can1357/oh-my-pi/pull/25177) by [@eggpeat](https://github.com/eggpeat)).
+- OpenAI Responses and Codex sessions no longer keep a second copy of the conversation in memory to send only what is new on the next turn ([#25208](https://github.com/can1357/oh-my-pi/pull/25208))
+- Codex websockets opened for side conversations now close after five idle minutes instead of staying open until the session ends
+
 ## [19.9.1] - 2026-12-30
 
 ### Added
