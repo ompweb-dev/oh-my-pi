@@ -151,7 +151,16 @@ export const modelCommands: CommandTable = {
 		return session.getSessionStats();
 	},
 	async get_available_commands({ session }) {
-		return { commands: await buildAvailableSlashCommands(session, { plan: !isHeadless(), loop: true, goal: true }) };
+		return {
+			commands: await buildAvailableSlashCommands(session, {
+				setPlanMode: !isHeadless(),
+				reviewPlan: false,
+				runLoopCommand: true,
+				runGoalCommand: true,
+				startGuidedGoal: true,
+				runTanCommand: false,
+			}),
+		};
 	},
 };
 

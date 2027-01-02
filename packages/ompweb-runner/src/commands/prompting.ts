@@ -286,7 +286,14 @@ async function runBuiltin(ctx: CommandContext, state: Prompting, text: string) {
 	const refreshCommands = async () => {
 		send({
 			t: "available_commands_update",
-			commands: await buildAvailableSlashCommands(session, { plan: !isHeadless(), loop: true, goal: true }),
+			commands: await buildAvailableSlashCommands(session, {
+				setPlanMode: !isHeadless(),
+				reviewPlan: false,
+				runLoopCommand: true,
+				runGoalCommand: true,
+				startGuidedGoal: true,
+				runTanCommand: false,
+			}),
 		});
 	};
 	const abort = new AbortController();

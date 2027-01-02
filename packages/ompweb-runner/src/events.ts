@@ -186,7 +186,14 @@ export function subscribeHostEvents(session: AgentSession, send: CommandContext[
 	const emitCommands = async () => {
 		event({
 			type: "available_commands_update",
-			commands: await buildAvailableSlashCommands(session, { plan: !isHeadless(), loop: true, goal: true }),
+			commands: await buildAvailableSlashCommands(session, {
+				setPlanMode: !isHeadless(),
+				reviewPlan: false,
+				runLoopCommand: true,
+				runGoalCommand: true,
+				startGuidedGoal: true,
+				runTanCommand: false,
+			}),
 		});
 	};
 	const emitScheduledPrompts = () =>
